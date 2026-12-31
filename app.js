@@ -1,0 +1,460 @@
+import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, measured } from './glide.js';
+import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
+
+const $ = (id) => document.getElementById(id);
+const KEY = 'gleitflug.v1';
+const num = (v, digits = 0) => v.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const metres = (v) => (v === null || v === undefined ? '–' : `${num(Math.round(v))} m`);
+const km = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${num(m / 1000, 1)} km`);
+
+const STATUS = { ok: '✓ reicht', low: '! knapp', below: '✕ zu tief', blocked: '✕ Gelände im Weg', unknown: '? Gelände unbekannt' };
+
+// ---------- Zustand ----------
+const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false };
+try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* beschädigter Speicher: Standardwerte */ }
+// Ein laufender Flug übersteht ein Neuladen, aber nicht den nächsten Tag.
+if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* Speicher voll oder gesperrt */ } };
+
+let mode = state.flight ? 'fly' : 'plan';
+let plan = null;      // geplanter Gleitpfad ab Start
+let live = null;      // Gleitpfad ab aktueller Position
+let fix = null;       // letzte GPS-Position {lat,lng,alt,t,acc,heading}
+let fixes = [];
+let simD = 0;
+let playing = 0;
+let follow = false;
+let gpsError = '';
+let watchId = null;
+
+const nameOf = (i) => state.route[i].name || (i === 0 ? 'Start' : `Punkt ${i}`);
+
+// ---------- Karte ----------
+const map = L.map('map', { zoomControl: false, tap: false }).setView([47.45, 11.2], 9);
+map.attributionControl.setPrefix(false);
+const layers = {
+  topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 18, maxNativeZoom: 17, crossOrigin: 'anonymous', attribution: '© OpenStreetMap, SRTM | OpenTopoMap (CC-BY-SA) | Höhen: Mapzen/AWS' }),
+  osm: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: 'anonymous', attribution: '© OpenStreetMap | Höhen: Mapzen/AWS' }),
+};
+const setLayer = () => { for (const [k, l] of Object.entries(layers)) k === state.layer ? l.addTo(map) : l.remove(); };
+new ResizeObserver(() => { map.invalidateSize({ pan: false }); if (follow && fix) map.panTo(fix, { animate: false }); }).observe($('stage'));
+
+const line = (opt) => L.polyline([], { interactive: false, ...opt }).addTo(map);
+const casing = line({ color: '#fff', weight: 8, opacity: 0.85 });
+const reach = line({ color: '#b3127f', weight: 4 });
+const unreach = line({ color: '#c01f1f', weight: 4, dashArray: '3 9' });
+const track = line({ color: '#0a5bd6', weight: 3 });
+const divIcon = (html, className = '', size = [0, 0]) => L.divIcon({ html, className, iconSize: size });
+const hitMark = L.marker([0, 0], { icon: divIcon('<div class="hit">✕</div>', '', [28, 28]), interactive: false });
+const meMark = L.marker([0, 0], { icon: divIcon(''), interactive: false, zIndexOffset: 900 });
+const simMark = L.marker([0, 0], { icon: divIcon(''), interactive: false, zIndexOffset: 1000 });
+const arrowIcon = (deg, color) => divIcon(`<svg viewBox="0 0 36 36" style="transform:rotate(${Math.round(deg)}deg)"><path d="M18 3 30 32 18 25 6 32Z" fill="${color}" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>`, 'arrow', [36, 36]);
+let wpMarks = [];
+
+function fitRoute(animate = true) {
+  if (state.route.length > 1) map.fitBounds(L.latLngBounds(state.route), { paddingTopLeft: [40, 40], paddingBottomRight: [130, 50], maxZoom: 14, animate });
+  else if (state.route.length) map.setView(state.route[0], 13, { animate });
+}
+
+map.on('click', (e) => {
+  if (mode !== 'plan') return;
+  state.route.push({ lat: e.latlng.lat, lng: e.latlng.lng, name: '' });
+  routeChanged();
+  $('panel').scrollTop = $('panel').scrollHeight;
+});
+map.on('dragstart', () => { follow = false; $('locate').classList.remove('on'); });
+
+// ---------- Route bearbeiten ----------
+function routeChanged() {
+  save();
+  buildList();
+  buildMarks();
+  update();
+}
+
+function buildMarks() {
+  wpMarks.forEach((m) => m.remove());
+  wpMarks = state.route.map((p, i) => {
+    const m = L.marker(p, { draggable: mode === 'plan', icon: divIcon('') }).addTo(map);
+    m.on('dragend', () => { const q = m.getLatLng(); p.lat = q.lat; p.lng = q.lng; if (i === 0) state.startAlt = null; save(); update(); });
+    return m;
+  });
+}
+
+function buildList() {
+  $('list').replaceChildren(...state.route.map((p, i) => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="num">${i || 'S'}</span><div class="who"><input aria-label="Name" enterkeyhint="done"><small></small></div>
+      <div class="arr"><b></b><small class="st"></small></div>
+      <button class="up" aria-label="Nach oben" ${i ? '' : 'disabled'}>↑</button><button class="del" aria-label="Löschen">✕</button>`;
+    const inp = li.querySelector('input');
+    inp.value = p.name;
+    inp.placeholder = nameOf(i);
+    if (p.name) inp.placeholder = '';
+    inp.oninput = () => { p.name = inp.value.trim(); save(); update(); };
+    inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
+    li.querySelector('.up').onclick = () => {
+      const r = state.route;
+      [r[i - 1], r[i]] = [r[i], r[i - 1]];
+      if (i === 1) state.startAlt = null;
+      routeChanged();
+    };
+    li.querySelector('.del').onclick = () => { state.route.splice(i, 1); if (i === 0) state.startAlt = null; routeChanged(); };
+    return li;
+  }));
+}
+
+// ---------- Berechnen ----------
+const startAltitude = () => (state.route.length ? state.startAlt ?? ground(state.route[0]) : null);
+const nextIndex = () => Math.min(state.flight?.next ?? 1, state.route.length - 1);
+
+function compute() {
+  const { route, ratio, safety } = state;
+  const alt = startAltitude();
+  plan = route.length > 1 && alt !== null ? glidePath({ origin: { ...route[0], alt }, points: route.slice(1), ratio, safety, ground }) : null;
+  live = mode === 'fly' && state.flight && route.length > 1 && fix && fix.alt !== null
+    ? glidePath({ origin: fix, points: route.slice(nextIndex()), ratio, safety, ground, launch: distance(fix, route[0]) < 200 }) : null;
+}
+
+let queued = false;
+function update() {
+  if (queued) return;
+  queued = true;
+  setTimeout(() => { queued = false; compute(); render(); }, 20);
+}
+
+// ---------- Anzeigen ----------
+const aglText = (a) => (a.agl === null ? '' : a.agl < 0 ? `${metres(-a.agl)} unter Grund` : `${metres(a.agl)} über Grund`);
+
+function render() {
+  const { route } = state;
+  const flying = mode === 'fly' && state.flight;
+  const next = nextIndex();
+
+  // Liste und Wegpunkt-Schilder
+  route.forEach((p, i) => {
+    const li = $('list').children[i];
+    const passed = Boolean(flying && i < next);
+    let a = null;
+    if (flying) a = passed ? null : live?.arrivals[i - next];
+    else if (i > 0) a = plan?.arrivals[i - 1];
+    let alt = flying ? a?.alt : i === 0 ? startAltitude() : a?.alt;
+    if (a?.status === 'blocked' && a.agl !== null && a.agl < 0) alt = null; // hinter dem Hindernis und unter Grund: Zahl wäre sinnlos
+    li.dataset.status = a?.status ?? '';
+    li.hidden = passed;
+    const leg = i ? `+${km(distance(route[i - 1], p))}` : '';
+    li.querySelector('.who small').textContent = flying && a ? `noch ${km(a.d)}` : i ? leg : 'Startplatz';
+    li.querySelector('.arr b').textContent = passed ? '' : metres(alt);
+    li.querySelector('.st').textContent = a ? (a.status === 'ok' || a.status === 'low' ? `${a.status === 'ok' ? '✓' : '!'} ${aglText(a).replace('über', 'ü.')}` : a.status === 'below' ? `✕ ${aglText(a)}` : STATUS[a.status]) : '';
+    const badge = a ? STATUS[a.status][0] : '';
+    wpMarks[i].setLatLng(p);
+    const html = `<div class="wp${passed ? ' passed' : ''}"><i>${i || 'S'}</i>${passed || alt === null || alt === undefined ? '' : `<span>${badge} ${metres(alt)}</span>`}</div>`;
+    if (wpMarks[i].lastHtml !== html) { wpMarks[i].lastHtml = html; wpMarks[i].setIcon(divIcon(html)); }
+    wpMarks[i].getElement()?.setAttribute('aria-label', nameOf(i));
+  });
+
+  // Routenlinie: ab der Geländeberührung rot gestrichelt
+  const active = flying ? live : plan;
+  const pts = flying && fix ? [fix, ...route.slice(next)] : route;
+  casing.setLatLngs(route.length > 1 ? pts : []);
+  if (route.length < 2) { reach.setLatLngs([]); unreach.setLatLngs([]); }
+  else if (active?.hit) {
+    const h = along(pts, active.hit.d);
+    reach.setLatLngs([...pts.slice(0, h.leg), h]);
+    unreach.setLatLngs([h, ...pts.slice(h.leg)]);
+  } else { reach.setLatLngs(pts); unreach.setLatLngs([]); }
+  if (active?.hit) hitMark.setLatLng(active.hit).addTo(map); else hitMark.remove();
+
+  if (fix) {
+    meMark.setLatLng(fix).addTo(map);
+    const key = fix.heading === null ? 'dot' : Math.round(fix.heading);
+    if (meMark.key !== key) { meMark.key = key; meMark.setIcon(fix.heading === null ? divIcon('<div class="dot"></div>', '', [22, 22]) : arrowIcon(fix.heading, '#0a5bd6')); }
+  }
+
+  // Planen
+  const total = plan?.total ?? 0;
+  $('planhint').textContent = route.length === 0 ? 'Tippe auf die Karte, um den Startplatz zu setzen.'
+    : route.length === 1 ? 'Tippe weiter, um Wegpunkte anzuhängen. Zum Verschieben Punkt ziehen.'
+      : `${route.length - 1} ${route.length === 2 ? 'Wegpunkt' : 'Wegpunkte'}, ${plan ? km(total) : '…'}${plan ? `, Höhenverlust ${metres(total / state.ratio)}` : ''}`;
+  $('planhead').hidden = !route.length;
+  if (route.length && document.activeElement !== $('startalt')) {
+    const g = ground(route[0]);
+    $('startalt').placeholder = g === null ? '…' : Math.round(g);
+    $('startalt').value = state.startAlt ?? '';
+  }
+  $('r-val').textContent = num(state.ratio, 1);
+  $('r-ang').textContent = `${num(ratioToAngle(state.ratio), 1)}°`;
+  $('ratiorow').hidden = route.length < 2;
+
+  renderSim();
+  renderFly(flying, next);
+  notice();
+}
+
+function renderSim() {
+  $('simbox').hidden = mode === 'sim' && !plan;
+  if (mode !== 'sim' || !plan) {
+    simMark.remove();
+    if (mode === 'sim') $('chart').replaceChildren();
+    return;
+  }
+  const end = plan.hit?.d ?? plan.total;
+  simD = Math.min(simD, end);
+  const p = along(state.route, simD);
+  const alt = startAltitude() - simD / state.ratio;
+  const g = ground(p);
+  $('s-alt').textContent = metres(alt);
+  $('s-agl').textContent = g === null ? '–' : metres(Math.max(0, alt - g));
+  $('s-dist').textContent = km(simD);
+  $('scrub').value = (simD / plan.total) * 1000;
+  $('play').textContent = playing ? '❚❚' : '▶';
+  $('play').setAttribute('aria-label', playing ? 'Pause' : 'Simulation abspielen');
+  simMark.setLatLng(p).setIcon(arrowIcon(bearing(state.route[p.leg - 1], state.route[p.leg]), '#12202e')).addTo(map);
+  chart(plan, simD, 1);
+}
+
+function renderFly(flying, next) {
+  if (mode !== 'fly') return;
+  $('flybox').hidden = !flying || state.route.length < 2;
+  const btn = $('flytoggle');
+  btn.textContent = flying ? 'Flug beenden' : 'Flug starten';
+  btn.classList.toggle('stop', Boolean(flying));
+  btn.disabled = !flying && state.route.length < 2;
+  const g = fix ? ground(fix) : null;
+  $('f-alt').textContent = metres(fix?.alt);
+  $('f-gnd').textContent = g === null || fix.alt === null ? '–' : metres(Math.max(0, fix.alt - g));
+  const m = measured(fixes);
+  $('f-vario').textContent = m ? (m.vario > 0 ? '+' : '') + num(m.vario, 1) : '–';
+  $('f-ratio').textContent = m?.ratio && m.ratio < 100 ? num(m.ratio, 1) : '–';
+  if (!flying || state.route.length < 2) { $('chart').replaceChildren(); return; }
+
+  $('prev').disabled = next <= 1;
+  $('skip').disabled = next >= state.route.length - 1;
+  $('f-name').textContent = nameOf(next);
+  if (fix) {
+    const b = bearing(fix, state.route[next]);
+    const dir = ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'][Math.round(b / 45) % 8];
+    $('f-nav').innerHTML = `${fix.heading === null ? '' : `<i style="transform:rotate(${Math.round(b - fix.heading)}deg)">↑</i>`}${km(distance(fix, state.route[next]))}, ${dir} ${Math.round(b)}°`;
+  } else $('f-nav').textContent = 'Warte auf GPS …';
+  const a = live?.arrivals[0];
+  $('hero').dataset.status = a?.status ?? 'unknown';
+  $('f-arr').textContent = a?.status === 'blocked' && a.agl < 0 ? '–' : metres(a?.alt);
+  $('f-status').textContent = a ? STATUS[a.status] : fix ? 'keine GPS-Höhe' : '';
+  $('f-agl').textContent = a && a.status !== 'blocked' ? aglText(a) : '';
+  const planned = plan?.arrivals[next - 1];
+  const diff = a && planned ? Math.round(a.alt - planned.alt) : null;
+  $('f-plan').textContent = diff === null ? '' : `${diff >= 0 ? '+' : '−'}${metres(Math.abs(diff))} zum Plan`;
+  live ? chart(live, 0, next) : $('chart').replaceChildren();
+}
+
+function chart(path, cursor, firstIndex) {
+  const box = $('chart');
+  box.style.display = '';
+  const W = box.clientWidth || $('panel').clientWidth - 28, H = 132;
+  const l = 46, r = 10, t = 18, b = 18;
+  const seen = path.samples.filter((s) => !path.hit || s.d <= path.hit.d);
+  const known = path.samples.filter((s) => s.ground !== null);
+  let lo = Math.min(...known.map((s) => s.ground), ...seen.map((s) => s.alt));
+  let hi = Math.max(...known.map((s) => s.ground), ...seen.map((s) => s.alt));
+  const step = [100, 200, 500, 1000, 2000].find((s) => (hi - lo) / s <= 3.5) ?? 5000;
+  lo = Math.floor(lo / step) * step;
+  hi = Math.max(hi + (hi - lo) * 0.06, lo + step);
+  const x = (d) => l + (d / (path.total || 1)) * (W - l - r);
+  const y = (v) => t + (1 - (v - lo) / (hi - lo)) * (H - t - b);
+  const pt = (d, v) => `${x(d).toFixed(1)},${y(v).toFixed(1)}`;
+  let s = '';
+  for (let v = lo; v <= hi; v += step) s += `<line x1="${l}" x2="${W - r}" y1="${y(v)}" y2="${y(v)}" stroke="#e1e6e9"/><text x="${l - 6}" y="${y(v) + 4}" text-anchor="end">${num(v)}</text>`;
+  // Gelände in zusammenhängenden Stücken, Datenlücken bleiben leer
+  let run = [];
+  const flush = () => { if (run.length > 1) s += `<path d="M${pt(run[0].d, lo)}L${run.map((q) => pt(q.d, q.ground)).join('L')}L${pt(run.at(-1).d, lo)}Z" fill="#b9b3a4"/>`; run = []; };
+  for (const q of path.samples) q.ground === null ? flush() : run.push(q);
+  flush();
+  let lastX = -99;
+  path.arrivals.forEach((a, i) => {
+    s += `<line x1="${x(a.d)}" x2="${x(a.d)}" y1="${t}" y2="${H - b}" stroke="#54636f" stroke-dasharray="2 3"/>`;
+    if (x(a.d) - lastX > 16) { s += `<text x="${x(a.d)}" y="${t - 6}" text-anchor="middle">${firstIndex + i}</text>`; lastX = x(a.d); }
+  });
+  s += `<polyline points="${seen.map((q) => pt(q.d, q.alt)).join(' ')}" fill="none" stroke="#b3127f" stroke-width="2.5" stroke-linecap="round"/>`;
+  if (path.hit) s += `<circle cx="${x(path.hit.d)}" cy="${y(path.hit.ground)}" r="6" fill="#c01f1f" stroke="#fff" stroke-width="2"/>`;
+  const alt = path.samples[0].alt - cursor / state.ratio;
+  s += `<circle cx="${x(cursor)}" cy="${y(alt)}" r="6" fill="#12202e" stroke="#fff" stroke-width="2"/>`;
+  s += `<text x="${l}" y="${H - 4}">Gelände (grau), Gleitpfad (Linie)</text><text x="${W - r}" y="${H - 4}" text-anchor="end">${km(path.total)}</text>`;
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${s}</svg>`;
+  box.scale = { l, w: W - l - r, total: path.total };
+}
+
+const installed = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+function notice() {
+  const stale = fix ? (Date.now() - fix.t) / 1000 : 0;
+  const flying = mode === 'fly' && state.flight;
+  document.body.classList.toggle('stale', Boolean(flying && stale > 10));
+  let msg = '';
+  if (gpsError) msg = gpsError;
+  else if (flying && stale > 10) msg = `Seit ${Math.round(stale)} s kein GPS-Signal. Werte sind veraltet.`;
+  else if (mode === 'fly' && fix && fix.alt === null) msg = 'Das Gerät liefert keine GPS-Höhe.';
+  else if (mode !== 'plan' && state.route.length < 2) msg = 'Lege zuerst unter „Planen“ eine Route mit mindestens zwei Punkten an.';
+  else if (terrainFailed()) msg = 'Geländedaten konnten nicht geladen werden. Neuer Versuch, sobald Netz da ist.';
+  else if (isIOS && !installed && !state.hintSeen) msg = 'Zum Installieren: Teilen-Symbol, dann „Zum Home-Bildschirm“. (Antippen schließt)';
+  $('notice').hidden = !msg;
+  if ($('notice').textContent !== msg) $('notice').textContent = msg;
+}
+$('notice').onclick = () => { if ($('notice').textContent.startsWith('Zum Installieren')) { state.hintSeen = true; save(); } gpsError = ''; notice(); };
+
+// ---------- GPS ----------
+function startGps() {
+  if (watchId !== null) return;
+  if (!navigator.geolocation) { gpsError = 'Dieser Browser unterstützt kein GPS.'; notice(); return; }
+  watchId = navigator.geolocation.watchPosition(onFix, (e) => {
+    if (e.code === 1) {
+      gpsError = 'Kein Zugriff auf den Standort. Erlaube ihn in den iPhone-Einstellungen unter Datenschutz > Ortungsdienste.';
+      navigator.geolocation.clearWatch(watchId);
+      watchId = null;
+    } else if (!fix) gpsError = 'Noch kein GPS-Empfang.';
+    notice();
+  }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+}
+
+function onFix({ coords: c, timestamp }) {
+  gpsError = '';
+  const first = !fix;
+  const heading = c.speed > 1 && Number.isFinite(c.heading) ? c.heading : null;
+  fix = { lat: c.latitude, lng: c.longitude, alt: Number.isFinite(c.altitude) ? c.altitude : null, acc: c.accuracy, heading, t: timestamp };
+  if (fix.alt !== null && fix.acc <= 100) {
+    fixes.push(fix);
+    fixes = fixes.filter((f) => fix.t - f.t <= 60000);
+  }
+  if (state.flight && fix.acc <= 100) {
+    track.addLatLng(fix);
+    const n = nextIndex();
+    if (n < state.route.length - 1 && distance(fix, state.route[n]) <= state.radius) setNext(n + 1);
+  }
+  if (follow) first ? map.setView(fix, Math.max(map.getZoom(), 13)) : map.panTo(fix);
+  update();
+}
+
+function setNext(n) {
+  state.flight.next = Math.max(1, Math.min(state.route.length - 1, n));
+  save();
+  update();
+}
+
+$('locate').onclick = () => {
+  follow = true;
+  $('locate').classList.add('on');
+  gpsError = '';
+  startGps();
+  if (fix) map.setView(fix, Math.max(map.getZoom(), 13));
+};
+// Ohne erneute Nachfrage gleich anzeigen, wenn der Zugriff schon erlaubt ist
+navigator.permissions?.query({ name: 'geolocation' }).then((p) => { if (p.state === 'granted') startGps(); }).catch(() => {});
+
+let lock = null;
+async function keepAwake(on) {
+  try {
+    if (on && !lock) { lock = await navigator.wakeLock.request('screen'); lock.addEventListener('release', () => { lock = null; }); }
+    else if (!on && lock) await lock.release();
+  } catch { /* nicht unterstützt: Anleitung empfiehlt, die automatische Sperre abzuschalten */ }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state.flight) keepAwake(true); });
+
+// ---------- Bedienung ----------
+function setMode(m) {
+  mode = m;
+  stopPlay();
+  document.body.dataset.mode = m;
+  document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-current', b.dataset.to === m));
+  buildMarks();
+  $('panel').scrollTop = 0;
+  if (m === 'fly') startGps();
+  update();
+}
+document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { setMode(b.dataset.to); if (b.dataset.to === 'sim') requestAnimationFrame(() => setTimeout(() => fitRoute(), 60)); }; });
+$('fit').onclick = () => { follow = false; $('locate').classList.remove('on'); fitRoute(); };
+$('clear').onclick = () => { if (confirm('Ganze Route löschen?')) { state.route = []; state.startAlt = null; state.flight = null; keepAwake(false); simD = 0; routeChanged(); } };
+$('startalt').onchange = (e) => { const v = parseFloat(e.target.value); state.startAlt = Number.isFinite(v) ? v : null; save(); update(); };
+
+const setRatio = (v) => { state.ratio = Math.min(25, Math.max(1, v)); save(); update(); };
+$('r-minus').onclick = () => setRatio(Math.ceil(state.ratio * 2 - 1.0001) / 2);
+$('r-plus').onclick = () => setRatio(Math.floor(state.ratio * 2 + 1.0001) / 2);
+
+function stopPlay() { cancelAnimationFrame(playing); playing = 0; }
+$('play').onclick = () => {
+  if (!plan) return;
+  if (playing) { stopPlay(); renderSim(); return; }
+  const end = () => plan.hit?.d ?? plan.total;
+  if (simD >= end() - 1) simD = 0;
+  let last = performance.now();
+  const frame = (now) => {
+    if (!plan) { stopPlay(); return; }
+    simD += (Math.max(0, now - last) / 20000) * plan.total; // ganze Route in 20 s
+    last = now;
+    playing = simD >= end() ? 0 : requestAnimationFrame(frame);
+    renderSim();
+  };
+  playing = requestAnimationFrame(frame);
+  renderSim();
+};
+const scrubTo = (t) => { stopPlay(); if (plan) { simD = Math.max(0, Math.min(1, t)) * plan.total; renderSim(); } };
+$('scrub').oninput = (e) => scrubTo(e.target.value / 1000);
+const chartScrub = (e) => {
+  if (mode !== 'sim' || !$('chart').scale || (e.type === 'pointermove' && !e.buttons)) return;
+  const { l, w } = $('chart').scale;
+  scrubTo((e.clientX - $('chart').getBoundingClientRect().left - l) / w);
+};
+$('chart').addEventListener('pointerdown', chartScrub);
+$('chart').addEventListener('pointermove', chartScrub);
+
+$('flytoggle').onclick = () => {
+  if (state.flight) {
+    if (!confirm('Flug beenden?')) return;
+    state.flight = null;
+    keepAwake(false);
+  } else {
+    state.flight = { next: 1, started: Date.now() };
+    track.setLatLngs([]);
+    fixes = [];
+    follow = true;
+    $('locate').classList.add('on');
+    startGps();
+    if (fix) map.setView(fix, Math.max(map.getZoom(), 13));
+    keepAwake(true);
+  }
+  save();
+  update();
+};
+$('prev').onclick = () => setNext(nextIndex() - 1);
+$('skip').onclick = () => setNext(nextIndex() + 1);
+
+// Einstellungen
+const parse = (el) => parseFloat(el.value.replace(',', '.'));
+function fillSettings() {
+  $('set-ratio').value = num(state.ratio, 1);
+  $('set-angle').value = num(ratioToAngle(state.ratio), 1);
+  $('set-safety').value = state.safety;
+  $('set-radius').value = state.radius;
+  $('set-layer').value = state.layer;
+}
+$('openset').onclick = () => { fillSettings(); $('settings').showModal(); };
+const bind = (id, apply) => { $(id).onchange = () => { const v = parse($(id)); if (Number.isFinite(v) && v > 0) apply(v); save(); fillSettings(); update(); }; };
+bind('set-ratio', setRatio);
+bind('set-angle', (v) => { if (v < 45) setRatio(angleToRatio(v)); });
+bind('set-safety', (v) => { state.safety = Math.min(2000, v); });
+bind('set-radius', (v) => { state.radius = Math.min(5000, v); });
+$('set-layer').onchange = (e) => { state.layer = e.target.value; save(); setLayer(); };
+
+// ---------- Start ----------
+let preTimer = 0;
+onTerrain(() => {
+  update();
+  clearTimeout(preTimer);
+  preTimer = setTimeout(() => { if (plan) for (let d = 0; d <= plan.total; d += 3000) preload([along(state.route, d)]); }, 1500);
+});
+setInterval(() => { if (terrainFailed() && navigator.onLine) update(); notice(); }, 1000);
+setLayer();
+buildList();
+setMode(mode);
+map.invalidateSize({ pan: false });
+fitRoute(false);
+if (state.flight) { follow = true; $('locate').classList.add('on'); keepAwake(true); }
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Gleitflug</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Gleitflug">
+<meta name="theme-color" content="#ffffff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body data-mode="plan">
+<main id="stage">
+  <div id="map" aria-label="Landkarte"></div>
+  <div id="notice" role="status" hidden></div>
+  <div id="mapbtns">
+    <button id="locate" aria-label="Meine Position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+    <button id="fit" aria-label="Ganze Route zeigen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    <button id="openset" aria-label="Einstellungen"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></button>
+  </div>
+</main>
+
+<section id="panel">
+  <div class="only-plan">
+    <p id="planhint" class="hint"></p>
+    <div id="planhead" class="row between">
+      <label class="inline">Starthöhe <input id="startalt" type="number" inputmode="numeric" min="0" max="9000"> m</label>
+      <button id="clear" class="quiet">Route löschen</button>
+    </div>
+  </div>
+
+  <div class="only-sim" id="simbox">
+    <div class="big3">
+      <div><span class="lab">Höhe</span><strong id="s-alt">–</strong></div>
+      <div><span class="lab">über Grund</span><strong id="s-agl">–</strong></div>
+      <div><span class="lab">geflogen</span><strong id="s-dist">–</strong></div>
+    </div>
+    <div class="row">
+      <button id="play" class="primary" aria-label="Simulation abspielen">▶</button>
+      <input id="scrub" type="range" min="0" max="1000" value="0" aria-label="Position auf der Route">
+    </div>
+  </div>
+
+  <div class="only-fly">
+    <div id="flybox">
+      <div class="row between next">
+        <button id="prev" aria-label="Vorheriger Wegpunkt">‹</button>
+        <div class="target"><span class="lab">Nächster Wegpunkt</span><b id="f-name">–</b><span id="f-nav"></span></div>
+        <button id="skip" aria-label="Nächster Wegpunkt">›</button>
+      </div>
+      <div id="hero" data-status="unknown">
+        <div><span class="lab">Ankunftshöhe</span><strong id="f-arr">–</strong></div>
+        <div class="herosub"><b id="f-status"></b><span id="f-agl"></span><span id="f-plan"></span></div>
+      </div>
+    </div>
+    <div class="big4">
+      <div><span class="lab">Höhe</span><strong id="f-alt">–</strong></div>
+      <div><span class="lab">über Grund</span><strong id="f-gnd">–</strong></div>
+      <div><span class="lab">m/s, Ø 30 s</span><strong id="f-vario">–</strong></div>
+      <div><span class="lab">Gleitzahl ist</span><strong id="f-ratio">–</strong></div>
+    </div>
+  </div>
+  <button id="flytoggle" class="primary wide only-fly">Flug starten</button>
+
+  <div id="ratiorow" class="row between">
+    <div><span class="lab">Gleitzahl</span><b id="r-val"></b> <span id="r-ang" class="muted"></span></div>
+    <div class="row"><button id="r-minus" aria-label="Gleitzahl verringern">−</button><button id="r-plus" aria-label="Gleitzahl erhöhen">+</button></div>
+  </div>
+
+  <div id="chart" role="img" aria-label="Höhenprofil mit Gleitpfad und Gelände"></div>
+  <ol id="list"></ol>
+</section>
+
+<nav id="tabs">
+  <button data-to="plan">Planen</button>
+  <button data-to="sim">Simulieren</button>
+  <button data-to="fly">Fliegen</button>
+</nav>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h2>Einstellungen</h2>
+    <label>Gleitzahl <span class="field"><input id="set-ratio" inputmode="decimal"> : 1</span></label>
+    <label>Gleitwinkel <span class="field"><input id="set-angle" inputmode="decimal"> °</span></label>
+    <p class="muted">Beide Werte hängen zusammen. Trage ein, was du real über Grund erfliegst: Wind und Sinken sind nicht eingerechnet.</p>
+    <label>Sicherheitshöhe über Grund <span class="field"><input id="set-safety" inputmode="numeric"> m</span></label>
+    <label>Wegpunkt erreicht im Umkreis von <span class="field"><input id="set-radius" inputmode="numeric"> m</span></label>
+    <label>Karte <select id="set-layer"><option value="topo">Topografisch</option><option value="osm">Straßenkarte</option></select></label>
+    <p class="muted">Keine Lufträume, Seile oder Leitungen. GPS-Höhe und Geländedaten können um einige Dutzend Meter abweichen. Kein Ersatz für eigene Einschätzung und zugelassene Instrumente.</p>
+    <button class="primary wide">Fertig</button>
+  </form>
+</dialog>
+<script src="vendor/leaflet.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

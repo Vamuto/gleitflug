@@ -24,8 +24,19 @@ button:disabled{opacity:.35}
 #locate.on{color:var(--me)}
 #notice{position:absolute;z-index:500;left:10px;right:66px;top:calc(10px + env(safe-area-inset-top));padding:10px 12px;border-radius:10px;background:var(--ink);color:#fff;font-size:15px}
 
-#panel{flex:none;max-height:56dvh;overflow-y:auto;padding:10px 14px 6px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:10px}
-body[data-mode=fly] #panel{max-height:62dvh}
+/* Trennlinie: --limit setzt app.js, sobald sie verschoben wurde. Der Bereich wird nie höher als sein Inhalt. */
+#splitter{flex:none;height:26px;display:grid;place-items:center;background:#fff;border-top:1px solid var(--line);cursor:row-resize;touch-action:none;-webkit-user-select:none;user-select:none}
+#splitter i{width:52px;height:5px;border-radius:3px;background:#8595a0}
+#splitter.drag i{background:var(--ink)}
+#sheet{position:relative;flex:none;display:flex;flex-direction:column;max-height:var(--limit,42dvh)}
+body[data-mode=sim] #sheet{max-height:var(--limit,54dvh)}
+body[data-mode=fly] #sheet{max-height:var(--limit,60dvh)}
+/* Eigener Scrollbalken, weil iOS den normalen ausblendet */
+#sbar{position:absolute;right:0;top:4px;bottom:4px;width:18px;touch-action:none}
+#sbar::before{content:"";position:absolute;right:5px;top:0;bottom:0;width:6px;border-radius:3px;background:var(--line)}
+#sbar i{position:absolute;right:5px;top:0;width:6px;border-radius:3px;background:#5d6e7a}
+#panel::-webkit-scrollbar{display:none}
+#panel{flex:0 1 auto;min-height:0;overflow-y:auto;scrollbar-width:none;padding:2px 20px 6px 14px;display:flex;flex-direction:column;gap:10px}
 body:not([data-mode=plan]) .only-plan,body:not([data-mode=sim]) .only-sim,body:not([data-mode=fly]) .only-fly,body[data-mode=fly] #ratiorow,body[data-mode=plan] #chart{display:none}
 .only-fly,.only-sim{display:grid;gap:10px}
 #flytoggle{flex:none;place-items:center}#flytoggle.stop{order:9}
@@ -99,7 +110,7 @@ dialog p{margin:0;font-size:14px}
 
 @media (orientation:landscape) and (max-height:520px){
   body{display:grid;grid-template:1fr auto/1fr minmax(340px,46vw)}
-  #stage{grid-row:1/3}#panel{max-height:none!important;min-height:0;border-top:0;border-left:1px solid var(--line)}
+  #stage{grid-row:1/3}#splitter{display:none}#sheet{max-height:none!important;min-height:0;border-left:1px solid var(--line)}#panel{padding-top:10px}
 }
 body[data-mode=plan] #list li{gap:6px}
 body[data-mode=plan] #list button{min-width:42px;padding:0}

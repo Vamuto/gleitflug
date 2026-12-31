@@ -10,7 +10,7 @@ const km = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${num(m / 1000, 
 const STATUS = { ok: '✓ reicht', low: '! knapp', below: '✕ zu tief', blocked: '✕ Gelände im Weg', unknown: '? Gelände unbekannt' };
 
 // ---------- Zustand ----------
-const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false };
+const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {} };
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* beschädigter Speicher: Standardwerte */ }
 // Ein laufender Flug übersteht ein Neuladen, aber nicht den nächsten Tag.
 if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
@@ -189,6 +189,7 @@ function render() {
   renderSim();
   renderFly(flying, next);
   notice();
+  drawScrollbar();
 }
 
 function renderSim() {
@@ -250,7 +251,7 @@ function renderFly(flying, next) {
 function chart(path, cursor, firstIndex) {
   const box = $('chart');
   box.style.display = '';
-  const W = box.clientWidth || $('panel').clientWidth - 28, H = 132;
+  const W = box.clientWidth || $('panel').clientWidth - 34, H = 132;
   const l = 46, r = 10, t = 18, b = 18;
   const seen = path.samples.filter((s) => !path.hit || s.d <= path.hit.d);
   const known = path.samples.filter((s) => s.ground !== null);
@@ -365,6 +366,7 @@ function setMode(m) {
   document.body.dataset.mode = m;
   document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-current', b.dataset.to === m));
   buildMarks();
+  applySplit();
   $('panel').scrollTop = 0;
   if (m === 'fly') startGps();
   update();
@@ -425,6 +427,68 @@ $('flytoggle').onclick = () => {
 };
 $('prev').onclick = () => setNext(nextIndex() - 1);
 $('skip').onclick = () => setNext(nextIndex() + 1);
+
+// ---------- Trennlinie zwischen Karte und unterem Bereich ----------
+const MIN_PANEL = 90, MIN_MAP = 130;
+// Je Modus gemerkt, als Anteil der Bildschirmhöhe
+function applySplit() {
+  const part = state.split[mode];
+  if (part) {
+    const max = innerHeight - MIN_MAP - $('tabs').offsetHeight - $('splitter').offsetHeight;
+    $('sheet').style.setProperty('--limit', `${Math.max(MIN_PANEL, Math.min(max, part * innerHeight))}px`);
+  } else $('sheet').style.removeProperty('--limit');
+}
+function setSplit(px) {
+  // Nicht über den Inhalt hinaus merken, sonst schrumpft die Karte bei neuen Wegpunkten wieder
+  state.split[mode] = Math.max(MIN_PANEL, Math.min($('panel').scrollHeight, px)) / innerHeight;
+  applySplit();
+}
+let grab = null;
+$('splitter').onpointerdown = (e) => {
+  grab = { y: e.clientY, h: $('sheet').offsetHeight, moved: false };
+  $('splitter').setPointerCapture(e.pointerId);
+  $('splitter').classList.add('drag');
+};
+$('splitter').onpointermove = (e) => {
+  if (!grab) return;
+  const dy = grab.y - e.clientY;
+  if (Math.abs(dy) > 4) grab.moved = true;
+  if (grab.moved) setSplit(grab.h + dy);
+};
+$('splitter').onpointerup = $('splitter').onpointercancel = () => {
+  if (grab?.moved) save();
+  grab = null;
+  $('splitter').classList.remove('drag');
+};
+$('splitter').onkeydown = (e) => {
+  const dir = { ArrowUp: 1, ArrowDown: -1 }[e.key];
+  if (!dir) return;
+  e.preventDefault();
+  setSplit($('sheet').offsetHeight + dir * 30);
+  save();
+};
+addEventListener('resize', applySplit);
+
+function drawScrollbar() {
+  const p = $('panel'), bar = $('sbar'), thumb = bar.firstElementChild;
+  bar.hidden = p.scrollHeight - p.clientHeight < 2;
+  if (bar.hidden) return;
+  const track = bar.clientHeight;
+  const h = Math.max(28, (track * p.clientHeight) / p.scrollHeight);
+  thumb.style.height = `${h}px`;
+  thumb.style.transform = `translateY(${(Math.max(0, Math.min(1, p.scrollTop / (p.scrollHeight - p.clientHeight)))) * (track - h)}px)`;
+}
+$('panel').addEventListener('scroll', drawScrollbar, { passive: true });
+new ResizeObserver(drawScrollbar).observe($('panel'));
+let barGrab = null;
+$('sbar').onpointerdown = (e) => { barGrab = { y: e.clientY, top: $('panel').scrollTop }; $('sbar').setPointerCapture(e.pointerId); };
+$('sbar').onpointermove = (e) => {
+  if (!barGrab) return;
+  const p = $('panel');
+  const room = $('sbar').clientHeight - $('sbar').firstElementChild.offsetHeight;
+  if (room > 0) p.scrollTop = barGrab.top + ((e.clientY - barGrab.y) / room) * (p.scrollHeight - p.clientHeight);
+};
+$('sbar').onpointerup = $('sbar').onpointercancel = () => { barGrab = null; };
 
 // Einstellungen
 const parse = (el) => parseFloat(el.value.replace(',', '.'));

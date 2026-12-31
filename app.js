@@ -120,8 +120,8 @@ function climbRow(p, i) {
     };
     return row;
   }
-  row.innerHTML = `<label class="edit">↻ auf <input type="number" inputmode="numeric" min="0" max="9000" aria-label="Aufdrehen auf Meter über Meer"> m</label>
-    <span class="fixed"></span><small></small><button aria-label="Aufdrehen entfernen">✕</button>`;
+  row.innerHTML = `<label class="edit">↻ Aufdrehen auf <input type="number" inputmode="numeric" min="0" max="9000" aria-label="Aufdrehen auf Meter über Meer"> m ü. M.</label>
+    <span class="fixed"></span><button aria-label="Aufdrehen entfernen">✕</button><small></small>`;
   const inp = row.querySelector('input');
   inp.value = p.climbTo;
   inp.oninput = () => { const v = parseFloat(inp.value); if (v > 0) { p.climbTo = v; save(); update(); } };
@@ -171,16 +171,19 @@ function render() {
     li.hidden = passed;
     const leg = i ? `+${km(distance(route[i - 1], p))}` : '';
     li.querySelector('.who small').textContent = flying && a ? `noch ${km(a.d)}` : i ? leg : 'Startplatz';
-    li.querySelector('.arr b').textContent = passed ? '' : metres(alt);
+    // Wer hier aufdreht, fliegt höher weiter: Ankunft → Weiterflug
+    li.querySelector('.arr b').textContent = passed ? '' : a?.dep > a?.alt ? `${num(Math.round(a.alt))} → ${metres(a.dep)}` : metres(alt);
     li.querySelector('.st').textContent = a ? (a.status === 'ok' || a.status === 'low' ? `${a.status === 'ok' ? '✓' : '!'} ${aglText(a).replace('über', 'ü.')}` : a.status === 'below' ? `✕ ${aglText(a)}` : STATUS[a.status]) : '';
     const climb = i > 0 && i < route.length - 1 && p.climbTo ? p.climbTo : null;
     const info = climb && li.querySelector('.climb small');
     if (info) {
-      const gain = a ? climb - a.alt : null;
       const need = a?.need == null ? null : Math.ceil(a.need / 10) * 10;
-      li.querySelector('.climb .fixed').textContent = `↻ aufdrehen auf ${metres(climb)}`;
-      const short = need !== null && climb < need && a.alt < need;
-      info.textContent = short ? `! nötig ${metres(need)}` : gain !== null && gain <= 0 ? 'schon höher' : mode === 'plan' && need !== null ? `✓ nötig ${metres(Math.max(0, need))}` : gain !== null && a.status !== 'blocked' && a.status !== 'below' ? `+${metres(gain)}` : '';
+      li.querySelector('.climb .fixed').textContent = `↻ Aufdrehen auf ${metres(climb)}`;
+      const lost = a?.status === 'blocked' || a?.status === 'below';
+      const short = lost || (a && need !== null && Math.max(climb, a.alt) < need);
+      info.textContent = !a ? '' : lost ? '✕ Ohne Wirkung: Punkt ist nicht erreichbar'
+        : climb <= a.alt ? `${short ? '! ' : ''}Ohne Wirkung: Ankunft schon auf ${metres(a.alt)}${short ? `, nötig ${metres(need)}` : ''}`
+          : `${short ? '!' : '✓'} +${metres(climb - a.alt)}${need !== null && need > 0 ? `, nötig sind ${metres(need)}` : ''}`;
       info.className = short ? 'short' : '';
     }
     const badge = a ? STATUS[a.status][0] : '';

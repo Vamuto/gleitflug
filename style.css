@@ -89,11 +89,11 @@ body:not([data-mode=plan]) #list button{display:none}
 body:not([data-mode=plan]) #list input{pointer-events:none}
 
 #list li{flex-wrap:wrap}
-.climb{flex:1 0 100%;display:flex;align-items:center;gap:8px;padding-left:34px}
+.climb{flex:1 0 100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 4px;font-size:15px;padding-left:34px}
 #list .climb button{min-height:40px;background:none;color:var(--muted)}
 #list .climb .add{background:none;color:var(--route);padding:0 8px;margin-left:-8px;min-width:120px;text-align:left}
-#list .climb input{width:80px;margin:0;min-height:38px;border-color:#98a5ae}
-#list .climb small{margin-left:auto;white-space:nowrap}
+#list .climb input{width:70px;margin:0;min-height:38px;border-color:#98a5ae}
+#list .climb small{flex:1 0 100%}
 #list .climb .short{color:var(--bad);font-weight:600}
 .climb .fixed{font-size:14px;font-variant-numeric:tabular-nums}
 body[data-mode=plan] .climb .fixed,body:not([data-mode=plan]) .climb .edit{display:none}
@@ -127,3 +127,4 @@ dialog p{margin:0;font-size:14px}
 body[data-mode=plan] #list li{gap:6px}
 body[data-mode=plan] #list button{min-width:42px;padding:0}
 body[data-mode=plan] #list .up{margin-right:-2px}
+body[data-mode=plan] #list .arr b{font-size:16px;letter-spacing:-.02em}

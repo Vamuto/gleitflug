@@ -1,10 +1,10 @@
-import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, measured } from './glide.js';
+import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, altitudeAt, measured } from './glide.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
 const KEY = 'gleitflug.v1';
 const num = (v, digits = 0) => v.toLocaleString('de-DE', { minimumFractionDigits: digits, maximumFractionDigits: digits });
-const metres = (v) => (v === null || v === undefined ? '–' : `${num(Math.round(v))} m`);
+const metres = (v) => (v === null || v === undefined ? '–' : `${num(Math.round(v))}\u00a0m`);
 const km = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${num(m / 1000, 1)} km`);
 
 const STATUS = { ok: '✓ reicht', low: '! knapp', below: '✕ zu tief', blocked: '✕ Gelände im Weg', unknown: '? Gelände unbekannt' };
@@ -87,6 +87,7 @@ function buildList() {
     li.innerHTML = `<span class="num">${i || 'S'}</span><div class="who"><input aria-label="Name" enterkeyhint="done"><small></small></div>
       <div class="arr"><b></b><small class="st"></small></div>
       <button class="up" aria-label="Nach oben" ${i ? '' : 'disabled'}>↑</button><button class="del" aria-label="Löschen">✕</button>`;
+    if (i > 0 && i < state.route.length - 1) li.append(climbRow(p, i));
     const inp = li.querySelector('input');
     inp.value = p.name;
     inp.placeholder = nameOf(i);
@@ -102,6 +103,32 @@ function buildList() {
     li.querySelector('.del').onclick = () => { state.route.splice(i, 1); if (i === 0) state.startAlt = null; routeChanged(); };
     return li;
   }));
+}
+
+// Zeile „Aufdrehen“ unter einem Wegpunkt zwischen Start und Ziel
+function climbRow(p, i) {
+  const row = document.createElement('div');
+  row.className = 'climb';
+  if (!p.climbTo) {
+    row.innerHTML = '<button class="add">↻ Aufdrehen</button>';
+    row.firstChild.onclick = () => {
+      const a = plan?.arrivals[i - 1];
+      if (!a) return;
+      // Vorschlag: was bis zum nächsten Aufdrehen oder Ziel nötig ist, sonst 300 m Gewinn
+      p.climbTo = Math.ceil(Math.max(a.need > a.alt ? a.need : a.alt + 300, 50) / 50) * 50;
+      routeChanged();
+    };
+    return row;
+  }
+  row.innerHTML = `<label class="edit">↻ auf <input type="number" inputmode="numeric" min="0" max="9000" aria-label="Aufdrehen auf Meter über Meer"> m</label>
+    <span class="fixed"></span><small></small><button aria-label="Aufdrehen entfernen">✕</button>`;
+  const inp = row.querySelector('input');
+  inp.value = p.climbTo;
+  inp.oninput = () => { const v = parseFloat(inp.value); if (v > 0) { p.climbTo = v; save(); update(); } };
+  inp.onchange = () => { if (!(parseFloat(inp.value) > 0)) { delete p.climbTo; routeChanged(); } };
+  inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
+  row.querySelector('button').onclick = () => { delete p.climbTo; routeChanged(); };
+  return row;
 }
 
 // ---------- Berechnen ----------
@@ -146,9 +173,19 @@ function render() {
     li.querySelector('.who small').textContent = flying && a ? `noch ${km(a.d)}` : i ? leg : 'Startplatz';
     li.querySelector('.arr b').textContent = passed ? '' : metres(alt);
     li.querySelector('.st').textContent = a ? (a.status === 'ok' || a.status === 'low' ? `${a.status === 'ok' ? '✓' : '!'} ${aglText(a).replace('über', 'ü.')}` : a.status === 'below' ? `✕ ${aglText(a)}` : STATUS[a.status]) : '';
+    const climb = i > 0 && i < route.length - 1 && p.climbTo ? p.climbTo : null;
+    const info = climb && li.querySelector('.climb small');
+    if (info) {
+      const gain = a ? climb - a.alt : null;
+      const need = a?.need == null ? null : Math.ceil(a.need / 10) * 10;
+      li.querySelector('.climb .fixed').textContent = `↻ aufdrehen auf ${metres(climb)}`;
+      const short = need !== null && climb < need && a.alt < need;
+      info.textContent = short ? `! nötig ${metres(need)}` : gain !== null && gain <= 0 ? 'schon höher' : mode === 'plan' && need !== null ? `✓ nötig ${metres(Math.max(0, need))}` : gain !== null && a.status !== 'blocked' && a.status !== 'below' ? `+${metres(gain)}` : '';
+      info.className = short ? 'short' : '';
+    }
     const badge = a ? STATUS[a.status][0] : '';
     wpMarks[i].setLatLng(p);
-    const html = `<div class="wp${passed ? ' passed' : ''}"><i>${i || 'S'}</i>${passed || alt === null || alt === undefined ? '' : `<span>${badge} ${metres(alt)}</span>`}</div>`;
+    const html = `<div class="wp${passed ? ' passed' : ''}"><i>${i || 'S'}</i>${passed || alt === null || alt === undefined ? '' : `<span>${badge} ${metres(alt)}${climb && a?.dep > a?.alt ? ` ↻ ${metres(climb)}` : ''}</span>`}</div>`;
     if (wpMarks[i].lastHtml !== html) { wpMarks[i].lastHtml = html; wpMarks[i].setIcon(divIcon(html)); }
     wpMarks[i].getElement()?.setAttribute('aria-label', nameOf(i));
   });
@@ -173,9 +210,10 @@ function render() {
 
   // Planen
   const total = plan?.total ?? 0;
+  const climbs = plan ? plan.arrivals.reduce((sum, a) => sum + a.dep - a.alt, 0) : 0;
   $('planhint').textContent = route.length === 0 ? 'Tippe auf die Karte, um den Startplatz zu setzen.'
     : route.length === 1 ? 'Tippe weiter, um Wegpunkte anzuhängen. Zum Verschieben Punkt ziehen.'
-      : `${route.length - 1} ${route.length === 2 ? 'Wegpunkt' : 'Wegpunkte'}, ${plan ? km(total) : '…'}${plan ? `, Höhenverlust ${metres(total / state.ratio)}` : ''}`;
+      : `${route.length - 1} ${route.length === 2 ? 'Wegpunkt' : 'Wegpunkte'}, ${plan ? km(total) : '…'}${plan ? `, Höhenverlust ${metres(total / state.ratio)}` : ''}${climbs > 0 ? `, aufdrehen ${metres(climbs)}` : ''}`;
   $('planhead').hidden = !route.length;
   if (route.length && document.activeElement !== $('startalt')) {
     const g = ground(route[0]);
@@ -202,7 +240,7 @@ function renderSim() {
   const end = plan.hit?.d ?? plan.total;
   simD = Math.min(simD, end);
   const p = along(state.route, simD);
-  const alt = startAltitude() - simD / state.ratio;
+  const alt = altitudeAt(plan, simD, state.ratio);
   const g = ground(p);
   $('s-alt').textContent = metres(alt);
   $('s-agl').textContent = g === null ? '–' : metres(Math.max(0, alt - g));
@@ -245,6 +283,11 @@ function renderFly(flying, next) {
   const planned = plan?.arrivals[next - 1];
   const diff = a && planned ? Math.round(a.alt - planned.alt) : null;
   $('f-plan').textContent = diff === null ? '' : `${diff >= 0 ? '+' : '−'}${metres(Math.abs(diff))} zum Plan`;
+  // In der Thermik am gerade erreichten Wegpunkt: wie viel fehlt noch?
+  const at = next > 1 ? state.route[next - 1] : null;
+  const missing = at?.climbTo && fix && fix.alt !== null && distance(fix, at) < Math.max(1500, 2 * state.radius) ? at.climbTo - fix.alt : 0;
+  $('f-climb').hidden = !(missing > 0);
+  $('f-climb').textContent = missing > 0 ? `↻ Aufdrehen auf ${metres(at.climbTo)}: noch ${metres(missing)}` : '';
   live ? chart(live, 0, next) : $('chart').replaceChildren();
 }
 
@@ -277,7 +320,7 @@ function chart(path, cursor, firstIndex) {
   });
   s += `<polyline points="${seen.map((q) => pt(q.d, q.alt)).join(' ')}" fill="none" stroke="#b3127f" stroke-width="2.5" stroke-linecap="round"/>`;
   if (path.hit) s += `<circle cx="${x(path.hit.d)}" cy="${y(path.hit.ground)}" r="6" fill="#c01f1f" stroke="#fff" stroke-width="2"/>`;
-  const alt = path.samples[0].alt - cursor / state.ratio;
+  const alt = altitudeAt(path, cursor, state.ratio);
   s += `<circle cx="${x(cursor)}" cy="${y(alt)}" r="6" fill="#12202e" stroke="#fff" stroke-width="2"/>`;
   s += `<text x="${l}" y="${H - 4}">Gelände (grau), Gleitpfad (Linie)</text><text x="${W - r}" y="${H - 4}" text-anchor="end">${km(path.total)}</text>`;
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${s}</svg>`;

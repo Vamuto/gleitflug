@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, measured } from '../glide.js';
+import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, measured, altitudeAt } from '../glide.js';
 
 const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b} ±${tol}`);
 const A = { lat: 47, lng: 11 };
@@ -55,6 +55,36 @@ test('Im Flug tief über dem Grat gibt es keine Startkulanz', () => {
   const go = (launch) => glidePath({ origin: { ...A, alt: 1510 }, points: [north(4)], ratio: 8, safety: 100, launch, ground: (p) => (p.lat < north(0.35).lat ? 1500 : 500) }).arrivals[0].status;
   assert.equal(go(true), 'ok');
   assert.equal(go(false), 'blocked');
+});
+test('Aufdrehen am Wegpunkt hebt nur die folgenden Ankunftshöhen', () => {
+  const run = (climbTo) => glidePath({ origin: { ...A, alt: 1500 }, points: [{ ...north(4), climbTo }, north(12)], ratio: 8, safety: 100, ground: () => 500 });
+  const ohne = run(undefined), mit = run(2000);
+  near(ohne.arrivals[1].alt, 0, 2);
+  assert.equal(ohne.arrivals[1].status, 'blocked');
+  near(mit.arrivals[0].alt, 1000, 1);
+  assert.equal(mit.arrivals[0].dep, 2000);
+  near(mit.arrivals[1].alt, 1000, 1);
+  assert.equal(mit.arrivals[1].status, 'ok');
+  near(altitudeAt(mit, 4000, 8), 1000, 2);
+  near(altitudeAt(mit, 8000, 8), 1500, 2);
+  assert.equal(run(800).arrivals[0].dep, run(800).arrivals[0].alt); // schon höher: kein Sinken auf climbTo
+});
+test('Nötige Abflughöhe reicht genau, etwas weniger nicht', () => {
+  const ridge = (p) => (Math.abs(p.lat - north(8).lat) < 0.2 * km ? 1400 : 500);
+  const run = (climbTo) => glidePath({ origin: { ...A, alt: 1500 }, points: [{ ...north(4), climbTo }, north(12)], ratio: 8, safety: 100, ground: ridge });
+  const { need } = run(1100).arrivals[0];
+  near(need, 1400 + 4200 / 8, 15);
+  assert.equal(run(need + 1).arrivals[1].status, 'ok');
+  assert.equal(run(need - 5).arrivals[1].status, 'blocked');
+});
+test('Nötige Höhe zählt nur bis zum nächsten Aufdrehen; am Ziel wird nicht aufgedreht', () => {
+  const r = glidePath({ origin: { ...A, alt: 1500 }, points: [{ ...north(4), climbTo: 1500 }, { ...north(8), climbTo: 1500 }, { ...north(12), climbTo: 3000 }], ratio: 8, safety: 100, ground: () => 500 });
+  near(r.arrivals[0].need, 1100, 1);
+  assert.equal(r.arrivals[2].dep, r.arrivals[2].alt);
+});
+test('Wer nicht ankommt, kann dort nicht aufdrehen', () => {
+  const r = glidePath({ origin: { ...A, alt: 900 }, points: [{ ...north(8), climbTo: 3000 }, north(9)], ratio: 8, safety: 100, ground: () => 500 });
+  assert.deepEqual(r.arrivals.map((a) => a.status), ['blocked', 'blocked']);
 });
 test('Position entlang der Route', () => {
   const p = along([A, north(2), north(4)], 3000);

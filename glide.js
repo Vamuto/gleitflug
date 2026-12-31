@@ -27,8 +27,11 @@ export const lerp = (a, b, t) => ({ lat: a.lat + (b.lat - a.lat) * t, lng: a.lng
  *
  * launch: true, wenn origin ein Startplatz ist (Kulanz auf den ersten Metern).
  *
- * samples: Profilpunkte {d, alt, ground}
- * arrivals: je Punkt {d, leg, alt, ground, agl, status, hit}
+ * Punkte mit climbTo (m über Meer): dort wird bis auf diese Höhe aufgedreht, außer am letzten Punkt.
+ *
+ * samples: Profilpunkte {d, alt, ground}, beim Aufdrehen zwei mit gleichem d
+ * arrivals: je Punkt {d, leg, alt, dep, need, ground, agl, status, hit}
+ *   alt Ankunftshöhe, dep Abflughöhe, need nötige Abflughöhe bis zum nächsten Aufdrehen bzw. Ziel (null: unbekannt)
  * status: ok | low (unter Sicherheitshöhe) | below (unter Grund) | blocked (Gelände vorher im Weg) | unknown
  * hit: erste Stelle, an der der Gleitpfad das Gelände berührt, oder null
  */
@@ -44,13 +47,14 @@ export function glidePath({ origin, points, ratio, safety, ground, launch = true
   let hit = null;
   let gap = g0 === null;
   let prev = origin;
-  for (const p of points) {
+  let from = origin.alt; // Höhe am Beginn des Abschnitts
+  for (const [k, p] of points.entries()) {
     const leg = distance(prev, p);
     const n = Math.max(1, Math.ceil(leg / step));
     for (let i = 1; i <= n; i++) {
       const pos = i === n ? p : lerp(prev, p, i / n);
       const dist = d + (leg * i) / n;
-      const alt = origin.alt - dist / ratio;
+      const alt = from - (leg * i) / n / ratio;
       const g = ground(pos);
       samples.push({ d: dist, alt, ground: g });
       if ((g !== null && alt - g >= 30) || dist > 500) airborne = true;
@@ -58,7 +62,7 @@ export function glidePath({ origin, points, ratio, safety, ground, launch = true
       else if (!hit && i < n && airborne && alt < g) hit = { d: dist, lat: pos.lat, lng: pos.lng, ground: g };
     }
     d += leg;
-    const alt = origin.alt - d / ratio;
+    const alt = from - leg / ratio;
     const g = ground(p);
     const agl = g === null ? null : alt - g;
     let status;
@@ -66,11 +70,42 @@ export function glidePath({ origin, points, ratio, safety, ground, launch = true
     else if (agl !== null && agl < 0) status = 'below';
     else if (agl === null || gap) status = 'unknown';
     else status = agl < safety ? 'low' : 'ok';
-    arrivals.push({ d, leg, alt, ground: g, agl, status, hit });
+    const a = { d, leg, alt, dep: alt, need: null, ground: g, agl, status, hit };
+    arrivals.push(a);
     if (!hit && agl !== null && agl < 0) hit = { d, lat: p.lat, lng: p.lng, ground: g };
+    // Nur wer ankommt, kann dort aufdrehen
+    if (!hit && k < points.length - 1 && p.climbTo > alt) {
+      a.dep = p.climbTo;
+      samples.push({ d, alt: a.dep, ground: g });
+    }
+    from = a.dep;
     prev = p;
   }
+  arrivals.forEach((a, k) => {
+    if (k === points.length - 1) return;
+    let stop = k + 1;
+    while (stop < points.length - 1 && !points[stop].climbTo) stop++;
+    const end = arrivals[stop].d;
+    const ahead = samples.filter((s) => s.d >= a.d && s.d <= end);
+    if (ahead.some((s) => s.ground === null)) return;
+    a.need = Math.max(
+      ...ahead.map((s) => s.ground + (s.d - a.d) / ratio),
+      ...arrivals.slice(k + 1, stop + 1).map((w) => w.ground + safety + (w.d - a.d) / ratio),
+    );
+  });
   return { samples, arrivals, hit, total: d };
+}
+
+/** Höhe auf dem Gleitpfad nach dist Metern; genau am Wegpunkt gilt die Ankunftshöhe. */
+export function altitudeAt(path, dist, ratio) {
+  let d = 0;
+  let alt = path.samples[0].alt;
+  for (const a of path.arrivals) {
+    if (dist <= a.d) break;
+    d = a.d;
+    alt = a.dep;
+  }
+  return alt - (dist - d) / ratio;
 }
 
 /** Position auf der Route nach dist Metern. */

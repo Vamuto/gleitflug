@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, measured, altitudeAt, section } from '../glide.js';
+import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, measured, altitudeAt, section, planClimbs } from '../glide.js';
 
 const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b} ±${tol}`);
 const A = { lat: 47, lng: 11 };
@@ -106,6 +106,38 @@ test('Nötige Höhe reicht genau, etwas weniger nicht', () => {
 test('Nötige Höhe zählt nur bis zum nächsten Aufdrehen', () => {
   const r = fly(1500, [north(4), top(4.2, 1500), north(8.2), top(8.4, 1500), north(12)]);
   near(r.arrivals[1].need, 600 + 4200 / 8, 1);
+});
+const auto = (route, startAlt, ground = () => 500, extra = {}) => planClimbs({ route, startAlt, ratio: 8, safety: 100, ground, ...extra });
+const check = (r, startAlt, ground = () => 500) => glidePath({ origin: { ...r.route[0], alt: startAlt }, points: r.route.slice(1), ratio: 8, safety: 100, ground }).arrivals;
+test('Aufdrehen berechnen: nur wo nötig, kleinste Höhe', () => {
+  const r = auto([A, north(4), north(12), north(13)], 1500);
+  assert.equal(r.count, 2); // bei 4 km auf 600 + 1000, bei 12 km auf 600 + 125
+  assert.deepEqual(r.route.map((p) => Boolean(p.climbTo)), [false, false, true, false, true, false]);
+  near(r.route[2].climbTo, 1605, 6);
+  near(r.route[4].climbTo, 730, 6);
+  assert.ok(check(r, 1500).every((a) => a.status === 'ok'));
+  near(check(r, 1500)[2].agl, 100, 10);
+  assert.equal(auto([A, north(4)], 1500).count, 0);
+  assert.equal(auto([A, north(4)], 1500, () => null), null);
+});
+test('Aufdrehen berechnen: Grat dazwischen mit Sicherheitshöhe, Wiederholung ändert nichts', () => {
+  const ridge = (p) => (Math.abs(p.lat - north(8).lat) < 0.2 * km ? 1400 : 500);
+  const r = auto([A, north(4), north(12)], 1500, ridge);
+  near(r.route[2].climbTo, 1500 + 4200 / 8, 15);
+  assert.deepEqual(auto(r.route, 1500, ridge).route, r.route);
+  // Ohne Grat verschwindet der berechnete Überschuss wieder
+  assert.ok(auto(r.route, 1500).route[2].climbTo < 1620);
+});
+test('Aufdrehen berechnen: von Hand gesetzte Höhe bleibt, zu niedrige wird angehoben', () => {
+  const route = (c) => [A, north(4), top(4.2, c), north(12)];
+  assert.equal(auto(route(2000), 1500).route[2].climbTo, 2000);
+  near(auto(route(1100), 1500).route[2].climbTo, 1605, 6);
+  assert.equal(auto(route(2000), 1500).route.length, 4);
+});
+test('Aufdrehen berechnen: schon am Start, wenn es bis zum ersten Punkt nicht reicht', () => {
+  const r = auto([A, north(8)], 1000);
+  near(r.route[1].climbTo, 1605, 6);
+  assert.ok(check(r, 1000).every((a) => a.status === 'ok'));
 });
 test('Teilstück der Route', () => {
   const s = section([A, north(2), north(4)], 1000, 3000);

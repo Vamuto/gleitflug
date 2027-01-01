@@ -104,6 +104,73 @@ export function glidePath({ origin, points, ratio, safety, ground, launch = true
   return { samples, arrivals, gaps, total: d };
 }
 
+/** Höhe, die bei from nötig ist, um über points überall safety Meter Luft zu haben; null bei fehlenden Geländedaten. */
+function required(from, points, { ratio, safety, ground, skip = 0, step = 100 }) {
+  let need = -Infinity;
+  let d = 0;
+  let prev = from;
+  for (const p of points) {
+    const leg = distance(prev, p);
+    const n = Math.max(1, Math.ceil(leg / step));
+    for (let i = d ? 1 : 0; i <= n; i++) {
+      const g = ground(i === n ? p : lerp(prev, p, i / n));
+      if (g === null) return null;
+      const at = d + (leg * i) / n;
+      if (at >= skip || i === n) need = Math.max(need, g + safety + at / ratio);
+    }
+    d += leg;
+    prev = p;
+  }
+  return need;
+}
+
+/**
+ * Setzt Thermikpunkte dort, wo die Höhe bis zum nächsten Wegpunkt nicht reicht, jeweils mit der kleinsten
+ * nötigen Höhe (auf 10 m aufgerundet). Frühere berechnete Punkte (auto) werden ersetzt, von Hand gesetzte
+ * bleiben und werden nur angehoben, wenn sie zu niedrig sind.
+ * offset(p): Abstand (m) des neuen Punkts vom Wegpunkt, in Flugrichtung.
+ * Liefert {route, count, gain} oder null, solange Geländedaten fehlen.
+ */
+export function planClimbs({ route, startAlt, ratio, safety, ground, offset = () => 200 }) {
+  const pts = route.filter((p) => !p.auto);
+  const opt = { ratio, safety, ground };
+  const up = (v) => Math.ceil(v / 10) * 10;
+  const out = [pts[0]];
+  let alt = startAlt;
+  let count = 0;
+  let gain = 0;
+  const climb = (to) => { if (to > alt) { count++; gain += to - alt; alt = to; } };
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i - 1];
+    const q = pts[i];
+    const leg = distance(p, q);
+    if (q.climbTo) {
+      const after = pts[i + 1] && !pts[i + 1].climbTo ? [pts[i + 1]] : [];
+      const need = required(p, [q, ...after], opt);
+      if (need === null) return null;
+      const climbTo = Math.max(q.climbTo, Math.max(alt, q.climbTo) < need ? up(need) : 0);
+      climb(climbTo);
+      out.push({ ...q, climbTo });
+    } else {
+      // Direkt nach dem Start ist man zwangsläufig nah am Gelände: dort gilt nur die Prüfung von glidePath
+      const need = required(p, [q], { ...opt, skip: i === 1 ? 500 : 0 });
+      if (need === null) return null;
+      const reaches = alt >= need - 0.01 && (i > 1 || glidePath({ origin: { ...p, alt }, points: [q], ...opt }).arrivals[0].status === 'ok');
+      if (!reaches) {
+        const t = lerp(p, q, leg ? Math.min(0.5, offset(p) / leg) : 0);
+        const from = required(p, [t, q], opt);
+        if (from === null) return null;
+        const climbTo = up(from);
+        climb(climbTo);
+        out.push({ ...t, name: '', climbTo, auto: true });
+      }
+      out.push(q);
+    }
+    alt -= leg / ratio;
+  }
+  return { route: out, count, gain };
+}
+
 /** Höhe auf dem Flugweg nach dist Metern; an einem Punkt gilt die Ankunftshöhe vor dem Aufdrehen. */
 export function altitudeAt(path, dist) {
   let d = 0;

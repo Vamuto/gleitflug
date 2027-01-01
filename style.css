@@ -73,6 +73,8 @@ input:not([type=range]),select{min-height:40px;border:1px solid #98a5ae;border-r
 #chart text{font-size:12px;fill:var(--muted);font-variant-numeric:tabular-nums}
 #chart:empty{display:none}
 
+#auto{color:var(--route)}
+#autoinfo{font-size:15px}#autoinfo.old{color:var(--low);font-weight:600}
 #list{list-style:none;margin:0;padding:0}
 #list li{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line);min-height:56px}
 #list .num{flex:none;width:28px;height:28px;border-radius:50%;background:var(--route);color:#fff;display:grid;place-items:center;font-weight:700;font-size:14px}

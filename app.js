@@ -1,4 +1,4 @@
-import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, altitudeAt, measured, section, THERMAL_RANGE } from './glide.js';
+import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, altitudeAt, measured, section, planClimbs, THERMAL_RANGE } from './glide.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -167,7 +167,8 @@ map.on('dragstart', () => { follow = false; $('locate').classList.remove('on'); 
 
 // ---------- Route bearbeiten ----------
 function routeChanged() {
-  if (state.route[0]?.climbTo) delete state.route[0].climbTo; // am Start gilt die Starthöhe
+  if (state.route[0]) { delete state.route[0].climbTo; delete state.route[0].auto; } // am Start gilt die Starthöhe
+  if (state.route.length < 2) { autoWaiting = false; state.auto = null; }
   save();
   buildList();
   buildMarks();
@@ -293,6 +294,12 @@ function rowWith(html) {
   return row;
 }
 
+// Auf der Karte gut einen Punktdurchmesser daneben, höchstens 400 m
+function thermalGap(p) {
+  const perPixel = (40075016 * Math.cos((p.lat * Math.PI) / 180)) / 2 ** (map.getZoom() + 8);
+  return Math.min(400, Math.max(150, 34 * perPixel));
+}
+
 // Unter einem Wegpunkt: Höhe eingeben, danach entsteht daneben der Thermikpunkt
 function addRow(p) {
   const row = rowWith('<button class="add">↻ Aufdrehen</button>');
@@ -310,9 +317,7 @@ function addRow(p) {
       done = true;
       if (climbTo > 0) {
         const at = state.route.indexOf(p) + 1;
-        // Auf der Karte gut einen Punktdurchmesser daneben, höchstens 400 m
-        const perPixel = (40075016 * Math.cos((p.lat * Math.PI) / 180)) / 2 ** (map.getZoom() + 8);
-        state.route.splice(at, 0, beside(p, climbTo, Math.min(400, Math.max(150, 34 * perPixel))));
+        state.route.splice(at, 0, beside(p, climbTo, thermalGap(p)));
         if (state.flight && at <= state.flight.next) state.flight.next++;
       }
       routeChanged();
@@ -335,10 +340,52 @@ function heightRow(p) {
   const row = rowWith(`<label class="edit">↻ Aufgedreht auf ${HEIGHT_INPUT} m ü. M.</label><small></small>`);
   const inp = row.querySelector('input');
   inp.value = p.climbTo;
-  inp.oninput = () => { const v = parseFloat(inp.value); if (v > 0) { p.climbTo = v; save(); update(); } };
+  inp.oninput = () => { const v = parseFloat(inp.value); if (v > 0) { p.climbTo = v; delete p.auto; save(); update(); } }; // ab jetzt von Hand gesetzt
   inp.onblur = () => { inp.value = p.climbTo; };
   inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
   return row;
+}
+
+// ---------- Aufdrehen berechnen ----------
+// Wofür das Ergebnis gilt: ändert sich davon etwas, ist es veraltet
+const autoKey = () => JSON.stringify([state.route.map((p) => [p.lat, p.lng, p.climbTo ?? 0]), startAltitude(), state.ratio, state.safety]);
+let autoUndo = null;     // Route vor der letzten Berechnung
+let autoWaiting = false; // gedrückt, aber Geländedaten fehlen noch
+
+function runAuto() {
+  const startAlt = startAltitude();
+  const result = state.route.length > 1 && startAlt !== null
+    ? planClimbs({ route: state.route, startAlt, ratio: state.ratio, safety: state.safety, ground, offset: thermalGap }) : null;
+  autoWaiting = !result;
+  if (!result) { update(); return; }
+  const before = { route: state.route, auto: state.auto };
+  state.route = result.route;
+  state.auto = { key: autoKey(), count: result.count, gain: result.gain };
+  autoUndo = { ...before, key: state.auto.key };
+  routeChanged();
+}
+$('auto').onclick = runAuto;
+$('autoundo').onclick = () => {
+  state.route = autoUndo.route;
+  state.auto = autoUndo.auto;
+  autoUndo = null;
+  routeChanged();
+};
+
+function renderAuto() {
+  $('autobox').hidden = state.route.length < 2 || Boolean(state.flight);
+  const old = state.auto && state.auto.key !== autoKey();
+  const mine = state.route.some((p) => p.auto);
+  const btn = $('auto');
+  btn.disabled = autoWaiting;
+  btn.textContent = autoWaiting ? 'Geländedaten werden geladen …' : mine && old ? '↻ Aufdrehen neu berechnen' : '↻ Aufdrehen berechnen';
+  const show = state.auto && !autoWaiting && (!old || mine);
+  $('autorow').hidden = !show;
+  if (!show) return;
+  const { count, gain } = state.auto;
+  $('autoinfo').textContent = old ? '! Geändert: bitte neu berechnen' : count ? `✓ ${count}× aufdrehen, zusammen ${metres(gain)}` : '✓ Reicht ohne Aufdrehen';
+  $('autoinfo').className = old ? 'old' : '';
+  $('autoundo').hidden = old || autoUndo?.key !== state.auto.key;
 }
 
 // ---------- Berechnen ----------
@@ -448,6 +495,7 @@ function render() {
   $('r-ang').textContent = `${num(ratioToAngle(state.ratio), 1)}°`;
   $('ratiorow').hidden = route.length < 2;
 
+  renderAuto();
   renderSim();
   renderFly(flying, next);
   notice();
@@ -657,7 +705,7 @@ function setMode(m) {
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { setMode(b.dataset.to); if (b.dataset.to === 'sim') requestAnimationFrame(() => setTimeout(() => fitRoute(), 60)); }; });
 $('fit').onclick = () => { follow = false; $('locate').classList.remove('on'); fitRoute(); };
-$('clear').onclick = () => { if (confirm('Ganze Route löschen?')) { state.route = []; state.startAlt = null; state.flight = null; keepAwake(false); simD = 0; routeChanged(); } };
+$('clear').onclick = () => { if (confirm('Ganze Route löschen?')) { state.route = []; state.startAlt = null; state.flight = null; state.auto = null; autoWaiting = false; keepAwake(false); simD = 0; routeChanged(); } };
 $('startalt').onchange = (e) => { const v = parseFloat(e.target.value); state.startAlt = Number.isFinite(v) ? v : null; save(); update(); };
 
 const setRatio = (v) => { state.ratio = Math.min(25, Math.max(1, v)); save(); update(); };
@@ -808,7 +856,7 @@ $('openlayers').onclick = () => {
 // ---------- Start ----------
 let preTimer = 0;
 onTerrain(() => {
-  update();
+  autoWaiting && !state.flight ? runAuto() : update();
   clearTimeout(preTimer);
   preTimer = setTimeout(() => { if (plan) for (let d = 0; d <= plan.total; d += 3000) preload([along(state.route, d)]); }, 1500);
 });

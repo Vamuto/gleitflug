@@ -184,7 +184,76 @@ function buildMarks() {
       p.lat = q.lat; p.lng = q.lng; if (i === 0) state.startAlt = null; save(); update(); });
     return m;
   });
+  buildAddMarks();
 }
+
+// ---------- Zwischenpunkte: „+“ auf jedem Abschnitt, antippen oder an die gewünschte Stelle ziehen ----------
+const addIcon = divIcon('<div class="insert"><i>+</i></div>', '', [44, 44]);
+const preview = line({ color: '#b3127f', weight: 4, dashArray: '6 8' });
+const stems = L.layerGroup().addTo(map); // verbindet ein verschobenes „+“ mit seinem Abschnitt
+let addMarks = [];
+let inserting = false;
+
+function insertPoint(at, { lat, lng }) {
+  state.route.splice(at, 0, { lat, lng, name: '' });
+  // Auf dem gerade geflogenen Abschnitt ist der neue Punkt das nächste Ziel
+  if (state.flight && at < state.flight.next) state.flight.next++;
+  routeChanged();
+  $('list').children[at].scrollIntoView({ block: 'nearest' });
+}
+
+function buildAddMarks() {
+  addMarks.forEach((m) => m.remove());
+  inserting = false;
+  preview.setLatLngs([]);
+  stems.clearLayers();
+  addMarks = mode !== 'plan' ? [] : state.route.slice(1).map((q, k) => {
+    const p = state.route[k];
+    const m = L.marker(p, { draggable: true, icon: addIcon, zIndexOffset: -500 });
+    m.on('click', () => insertPoint(k + 1, m.onLine));
+    m.on('dragstart', () => { inserting = true; stems.clearLayers(); });
+    m.on('drag', () => preview.setLatLngs([p, m.getLatLng(), q]));
+    m.on('dragend', () => insertPoint(k + 1, m.getLatLng()));
+    return m;
+  });
+}
+
+// In die Mitte des sichtbaren Abschnitts; sind dort Schilder oder Punkte im Weg, verschoben oder neben die Linie
+function placeAddMarks() {
+  if (inserting || !addMarks.length) return;
+  const at = state.route.map((p) => map.latLngToContainerPoint(p));
+  const boxes = wpMarks.flatMap((m, i) => [...(m.getElement()?.querySelectorAll('.wp i, .wp span') ?? [])].map((el) => {
+    const min = at[i].add([el.offsetLeft, el.offsetTop]);
+    return L.bounds(min, min.add([el.offsetWidth, el.offsetHeight]));
+  }));
+  const view = L.bounds([26, 26], map.getSize().subtract([26, 26]));
+  const btns = $('mapbtns');
+  boxes.push(L.bounds([btns.offsetLeft, btns.offsetTop], [btns.offsetLeft + btns.offsetWidth, btns.offsetTop + btns.offsetHeight]));
+  stems.clearLayers();
+  const taken = [];
+  addMarks.forEach((m, k) => {
+    const [p, q] = [state.route[k], state.route[k + 1]];
+    const seen = L.LineUtil.clipSegment(at[k], at[k + 1], view);
+    // Ein Thermikpunkt gehört direkt zum Wegpunkt davor: dazwischen nichts einfügen
+    const fits = seen && at[k].distanceTo(at[k + 1]) >= 44 && !(q.climbTo && distance(p, q) <= THERMAL_RANGE);
+    if (!fits) { m.remove(); return; }
+    const dir = seen[1].subtract(seen[0]);
+    const side = L.point(-dir.y, dir.x).divideBy(dir.distanceTo([0, 0]) || 1);
+    const spots = [0, 30, -30, 42, -42].flatMap((off) => [0.5, 0.58, 0.42, 0.66, 0.34, 0.74, 0.26, 0.82].map((t) => {
+      const on = seen[0].add(dir.multiplyBy(t));
+      return { on, at: on.add(side.multiplyBy(off)) };
+    }));
+    const spot = spots.find((s) => view.contains(s.at) && !at.some((w) => w.distanceTo(s.at) < 36) && !taken.some((w) => w.distanceTo(s.at) < 40)
+      && !boxes.some((b) => b.overlaps(L.bounds(s.at.subtract([14, 14]), s.at.add([14, 14])))));
+    if (!spot) { m.remove(); return; }
+    taken.push(spot.at);
+    m.onLine = map.containerPointToLatLng(spot.on);
+    m.setLatLng(map.containerPointToLatLng(spot.at)).addTo(map);
+    if (spot.at.distanceTo(spot.on) > 1) L.polyline([m.onLine, m.getLatLng()], { color: '#b3127f', weight: 2, interactive: false }).addTo(stems);
+    m.getElement().setAttribute('aria-label', `Punkt zwischen ${nameOf(k)} und ${nameOf(k + 1)} einfügen`);
+  });
+}
+map.on('moveend resize', placeAddMarks);
 
 let building = false;
 function buildList() {
@@ -335,6 +404,8 @@ function render() {
     if (wpMarks[i].lastHtml !== html) { wpMarks[i].lastHtml = html; wpMarks[i].setIcon(divIcon(html)); }
     wpMarks[i].getElement()?.setAttribute('aria-label', nameOf(i));
   });
+
+  placeAddMarks();
 
   // Routenlinie: ab der Geländeberührung rot gestrichelt
   const active = flying ? live : plan;

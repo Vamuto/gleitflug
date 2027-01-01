@@ -1,7 +1,7 @@
 const SHELL = 'shell-v1', TILES = 'tiles-v1', MAX_TILES = 2500;
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'glide.js', 'terrain.js', 'manifest.webmanifest',
   'vendor/leaflet.js', 'vendor/leaflet.css', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
-const TILE_HOSTS = /(^|\.)(opentopomap\.org|tile\.openstreetmap\.org|s3\.amazonaws\.com|bayernwolke\.de|kartetirol\.at)$/;
+const TILE_HOSTS = /(^|\.)(opentopomap\.org|tile\.openstreetmap\.org|s3\.amazonaws\.com|bayernwolke\.de|kartetirol\.at|wmts\.geo\.admin\.ch|data\.geopf\.fr)$/;
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();

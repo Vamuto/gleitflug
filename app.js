@@ -56,6 +56,9 @@ const byLabels = bavaria('by_label', '', { zIndex: 2 });
 const tirol = (id, opt) => L.tileLayer(`https://wmts.kartetirol.at/${id}/{z}/{x}/{y}.png`, { maxZoom: 18, crossOrigin: 'anonymous', attribution: `Datenquelle: Land Tirol - data.tirol.gv.at (CC BY 4.0) | ${OSM}-Mitwirkende${HEIGHTS}`, ...opt });
 // Für Ausschnitte ohne Namen liefert der Dienst ungültige Bilder: dann durchsichtig lassen
 const tirolNames = () => tirol('gdi_nomenklatur', { zIndex: 2, errorTileUrl: L.Util.emptyImageUrl });
+// Landeskarte der Schweiz und Plan IGN (Licence Ouverte 2.0); beide zeigen auch das grenznahe Ausland
+const swiss = L.tileLayer('https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.pixelkarte-farbe/default/current/3857/{z}/{x}/{y}.jpeg', { maxZoom: 18, crossOrigin: 'anonymous', attribution: `© swisstopo | außerhalb: ${TOPO}${HEIGHTS}` });
+const france = L.tileLayer('https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/png&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}', { maxZoom: 18, crossOrigin: 'anonymous', attribution: `© IGN – Plan IGN (Licence Ouverte 2.0) | außerhalb: ${TOPO}${HEIGHTS}` });
 const layers = {
   topo: { name: 'OpenTopoMap', about: 'Wanderkarte mit Höhenlinien, weltweit', parts: [topo] },
   osm: { name: 'OpenStreetMap', about: 'Straßenkarte, weltweit', parts: [L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: 'anonymous', attribution: OSM + HEIGHTS })] },
@@ -63,7 +66,9 @@ const layers = {
   'by-web': { name: 'BayernAtlas Webkarte', about: 'Übersichtlich und hell, nur Bayern', parts: [byWeb] },
   'by-luft': { name: 'BayernAtlas Luftbild', about: 'Luftbild mit Beschriftung, nur Bayern', parts: [byPhoto, byLabels] },
   tirol: { name: 'Tirol Sommerkarte', about: 'Gelände und Gipfel, Tirol und Umgebung', parts: [tirol('gdi_summer'), tirolNames()] },
-  'tirol-luft': { name: 'Tirol Luftbild', about: 'Luftbild mit Gipfelnamen, Tirol und Umgebung', parts: [tirol('gdi_ortho'), tirolNames()] },
+  'tirol-luft': { name: 'Tirol Luftbild', about: 'Luftbild mit Namen, Tirol und Umgebung', parts: [tirol('gdi_ortho'), tirolNames()] },
+  schweiz: { name: 'Schweiz Landeskarte', about: 'Amtliche Karte mit Grenzgebieten', parts: [swiss] },
+  frankreich: { name: 'Frankreich Plan IGN', about: 'Amtliche Karte mit Grenzgebieten', parts: [france] },
 };
 if (!layers[state.layer]) state.layer = 'topo';
 
@@ -86,34 +91,47 @@ function coarser(layer, { x, y, z }, up = 1) {
     img.src = L.Util.template(layer._url, { ...c, s: layer._getSubdomain(c) });
   }).catch(() => coarser(layer, { x, y, z }, up + 1));
 }
+// Derselbe Ausschnitt von OpenTopoMap, für Gebiete außerhalb der amtlichen Karten
+function topoTile(coords) {
+  const direct = coords.z > topo.options.maxNativeZoom ? Promise.reject(new Error('zu fein')) : new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img.src);
+    img.onerror = reject;
+    img.src = L.Util.template(topo._url, { ...coords, s: topo._getSubdomain(coords) });
+  });
+  return direct.catch(() => coarser(topo, coords));
+}
 for (const layer of Object.values(layers).flatMap((l) => l.parts)) {
   layer.on('tileerror', ({ tile, coords }) => {
     if (tile.replaced || layer.options.errorTileUrl) return;
     tile.replaced = true;
-    coarser(layer, coords).then((src) => { tile.src = src; }).catch(() => {});
+    const source = layer === swiss || layer === france ? topoTile(coords).catch(() => coarser(layer, coords)) : coarser(layer, coords);
+    source.then((src) => { tile.src = src; }).catch(() => {});
   });
 }
 // Außerhalb Bayerns sind die amtlichen Kacheln durchsichtig: dort OpenTopoMap dahinterlegen
 const probe = Object.assign(document.createElement('canvas'), { width: 16, height: 16 }).getContext('2d', { willReadFrequently: true });
-function hasHoles(img) {
+function pixels(img) {
   probe.clearRect(0, 0, 16, 16);
   probe.drawImage(img, 0, 0, 16, 16);
-  const px = probe.getImageData(0, 0, 16, 16).data;
-  for (let i = 3; i < px.length; i += 4) if (px[i] < 250) return true;
-  return false;
+  return probe.getImageData(0, 0, 16, 16).data;
 }
+const hasHoles = (img) => pixels(img).some((v, i) => i % 4 === 3 && v < 250);
+const isBlank = (img) => pixels(img).every((v) => v > 253);
 for (const layer of [byTopo, byWeb, byPhoto]) {
   layer.on('tileload', ({ tile, coords }) => {
     if (!hasHoles(tile)) return;
     const show = (src) => { tile.style.background = `url("${src}") 0 0 / 100% 100%`; };
-    const direct = coords.z > topo.options.maxNativeZoom ? Promise.reject(new Error('zu fein')) : new Promise((resolve, reject) => {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => resolve(img.src);
-      img.onerror = reject;
-      img.src = L.Util.template(topo._url, { ...coords, s: topo._getSubdomain(coords) });
-    });
-    direct.catch(() => coarser(topo, coords)).then(show).catch(() => {});
+    topoTile(coords).then(show).catch(() => {});
+  });
+}
+// Die Karten der Schweiz und Frankreichs sind außerhalb ihres Gebiets weiß
+for (const layer of [swiss, france]) {
+  layer.on('tileload', ({ tile, coords }) => {
+    if (tile.replaced || !isBlank(tile)) return;
+    tile.replaced = true;
+    topoTile(coords).then((src) => { tile.src = src; }).catch(() => {});
   });
 }
 function setLayer() {

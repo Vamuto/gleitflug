@@ -1,0 +1,72 @@
+name: Lufträume aktualisieren
+
+# Amtliche Daten wechseln alle 28 Tage (AIRAC). Täglich prüfen, nur bei geänderten Daten committen.
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      neue_mengen:
+        description: Stark geänderte Anzahl der Lufträume übernehmen (nur nach eigener Prüfung)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: luftraeume
+
+jobs:
+  daten:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Daten laden und prüfen
+        run: python3 tools/build-airspaces.py ${{ inputs.neue_mengen && '--neue-mengen' || '' }}
+      - name: Tests
+        run: node --test test/*.mjs
+      - name: Geänderte Daten committen
+        run: |
+          if git diff --quiet -- airspaces.json; then
+            echo 'Keine neuen Daten.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          stand=$(python3 -c "import json; d = json.load(open('airspaces.json')); print(d['from'], 'bis', d['until'])")
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Lufträume: Daten $stand" -- airspaces.json
+          git push origin HEAD:main
+          echo "Neue Daten: $stand" >> "$GITHUB_STEP_SUMMARY"
+
+  # Ein Push mit dem GITHUB_TOKEN löst keinen Pages-Build aus, deshalb hier anfordern.
+  # Verglichen wird mit dem zuletzt veröffentlichten Stand: Ein misslungener Build wird so am nächsten Tag nachgeholt.
+  veroeffentlichen:
+    needs: daten
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: repos/${{ github.repository }}
+    steps:
+      - name: Seite veröffentlichen, falls nicht aktuell
+        run: |
+          soll() { gh api "$REPO/commits/main" --jq .sha; }
+          ist() { gh api "$REPO/pages/builds/latest" --jq 'select(.status != "errored") | .commit'; }
+          if [ "$(ist)" = "$(soll)" ]; then echo 'Seite ist aktuell.'; exit 0; fi
+          gh api -X POST "$REPO/pages/builds"
+          for _ in $(seq 40); do
+            sleep 15
+            stand=$(gh api "$REPO/pages/builds/latest" --jq '.status + " " + .commit')
+            echo "$stand"
+            if [ "$stand" = "built $(soll)" ]; then exit 0; fi
+          done
+          echo '::error::Die Seite wurde nicht rechtzeitig veröffentlicht.'
+          exit 1

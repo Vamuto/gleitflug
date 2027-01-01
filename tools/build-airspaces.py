@@ -6,14 +6,16 @@ Deutschland: DFS, https://aip.dfs.de/datasets (CC BY 4.0), AIXM 5.1
 Schweiz:     SHV/FSVL, https://airspace.shv-fsvl.ch/doc (GeoJSON-Schnittstelle)
 Umrisse:     Natural Earth (gemeinfrei), für den Hinweis „hier keine Luftraumdaten“
 
-Aufruf: python3 tools/build-airspaces.py          (alle 28 Tage zum AIRAC-Termin wiederholen)
+Aufruf: python3 tools/build-airspaces.py          (läuft täglich in .github/workflows/luftraeume.yml)
+Ohne neue Daten bleibt die Datei unverändert. Weicht die Anzahl je Land um mehr als 20 % von der
+bisherigen ab, bricht das Skript ab; nach eigener Prüfung mit --neue-mengen übernehmen.
 
 Jeder Eintrag: n Name, k Art, c Klasse, lo/hi Grenzen, t zeitweise aktiv (Text), v [von, bis], p Umriss [lat, lng, …] in 1e-5 Grad
 Art: CTR Kontrollzone, CD Luftraum C/D, R Beschränkungsgebiet, Q Gefahren-/Militärgebiet, TMZ, RMZ
 Grenze: {m: Meter über Meer, f: Flugfläche (Meter bei Standarddruck), g: Meter über Grund}; bei zweien gilt die höhere
 """
 import concurrent.futures as cf
-import datetime, json, math, pathlib, re, urllib.request
+import datetime, json, math, pathlib, re, sys, urllib.request
 import xml.etree.ElementTree as ET
 
 FT, NM = 0.3048, 1852.0
@@ -245,10 +247,28 @@ def cover():
 with cf.ThreadPoolExecutor(4) as pool:
     de, at, ch, area = (pool.submit(f) for f in (germany, austria, switzerland, cover))
     (german, span), austrian, swiss, area = de.result(), at.result(), ch.result(), area.result()
-for label, part in (('Deutschland', german), ('Österreich', austrian), ('Schweiz', swiss)):
-    print(label, len(part))
-    assert len(part) > 50, label
-data = {**span, 'built': datetime.date.today().isoformat(), 'cover': area, 'list': german + austrian + swiss}
 target = pathlib.Path(__file__).resolve().parent.parent / 'airspaces.json'
-target.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')))
-print(span, len(data['list']), 'Lufträume,', target.stat().st_size // 1024, 'KB')
+old = json.loads(target.read_text(encoding='utf-8')) if target.exists() else {}
+today = datetime.date.today().isoformat()
+count = {'Deutschland': len(german), 'Österreich': len(austrian), 'Schweiz': len(swiss)}
+errors = []
+for label, n in count.items():
+    before = old.get('count', {}).get(label)
+    print(label, n, f'(bisher {before})')
+    if n <= 50:
+        errors.append(f'{label}: nur {n} Lufträume')
+    elif before and abs(n - before) > 0.2 * before and '--neue-mengen' not in sys.argv:
+        errors.append(f'{label}: {n} statt bisher {before} Lufträume')
+if not span['from'] < span['until'] or span['until'] < today:
+    errors.append(f'Daten sind abgelaufen: {span}')
+if span['from'] < old.get('from', ''):
+    errors.append(f"Daten sind älter als die vorhandenen: {span['from']} statt {old['from']}")
+if errors:
+    sys.exit('Abbruch, airspaces.json bleibt unverändert:\n' + '\n'.join(errors))
+
+data = {**span, 'built': today, 'count': count, 'cover': area, 'list': german + austrian + swiss}
+if {**data, 'built': ''} == {**old, 'built': ''}:
+    print('Keine neuen Daten, airspaces.json bleibt unverändert')
+else:
+    target.write_text(json.dumps(data, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
+    print(span, len(data['list']), 'Lufträume,', target.stat().st_size // 1024, 'KB')

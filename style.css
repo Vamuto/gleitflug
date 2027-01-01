@@ -179,3 +179,8 @@ body[data-mode=plan] #list .up{margin-right:-2px}
 #w-chart{display:flex;margin:0 -18px 0 -18px}#w-plot{flex:1;min-width:0;overflow-x:auto;-webkit-overflow-scrolling:touch}#w-scale{flex:none}
 #w-chart svg{display:block;font:12px -apple-system,system-ui,sans-serif;fill:#111}#w-chart .cell{font-weight:700;font-size:13px}
 #w-state:empty{display:none}
+#windrow{display:grid;gap:10px}#openwindlist{min-height:48px}
+#windlist form,#layers form{grid-template-columns:minmax(0,1fr)}#windlist h2{font-size:20px}#windlist .w-close{flex:none;font-size:18px}
+#wl-rows{display:grid;gap:6px}#wl-rows button{display:grid;grid-template-columns:34px minmax(0,1fr) 44px 44px;align-items:center;gap:6px;text-align:left;padding:7px 8px}
+#wl-rows svg{overflow:visible}#wl-rows b{display:block;line-height:1.2;overflow-wrap:anywhere}#wl-rows small{display:block;font-weight:400;font-size:13px;color:var(--muted)}
+#wl-rows i{font-style:normal;font-weight:700;text-align:center;border-radius:8px;padding:9px 0;box-shadow:inset 0 0 0 1px #0002}#wl-rows .old svg,#wl-rows .old i{opacity:.5}

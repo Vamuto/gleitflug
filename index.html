@@ -158,7 +158,9 @@
     </section>
     <section>
       <h3>Windstationen</h3>
-      <p>Messwerte von <a href="https://winds.mobi" target="_blank" rel="noopener">winds.mobi</a>. Die Daten gehören den Betreibern, unter anderem <a href="https://holfuy.com" target="_blank" rel="noopener">Holfuy</a>, <a href="https://www.openwindmap.org" target="_blank" rel="noopener">OpenWindMap</a>, SLF und MeteoSchweiz; die Quelle steht bei jeder Station. Nur ohne Werbung und Einnahmen nutzbar. Ohne Gewähr.</p>
+      <p>Messwerte von <a href="https://winds.mobi" target="_blank" rel="noopener">winds.mobi</a>. Die Daten gehören den Betreibern, unter anderem <a href="https://holfuy.com" target="_blank" rel="noopener">Holfuy</a>, <a href="https://www.openwindmap.org" target="_blank" rel="noopener">OpenWindMap</a>, SLF und MeteoSchweiz; die Quelle steht bei jeder Station. Nur ohne Werbung und Einnahmen nutzbar.</p>
+      <p>Lawinenwarndienst Bayern und Wetterstationen in Deutschland: Datenbasis <a href="https://www.dwd.de" target="_blank" rel="noopener">Deutscher Wetterdienst</a>, abgerufen über <a href="https://brightsky.dev" target="_blank" rel="noopener">Bright Sky</a>, <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a>.</p>
+      <p>Tirol: <a href="https://lawinen.report/more/open-data" target="_blank" rel="noopener">Lawinenwarndienst des Landes Tirol</a>, CC BY 4.0. Österreich: <a href="https://data.hub.geosphere.at/dataset/tawes-v1-10min" target="_blank" rel="noopener">GeoSphere Austria</a>, CC BY 4.0, Werte in km/h umgerechnet. Alle Angaben ohne Gewähr.</p>
     </section>
     <section>
       <h3>Höhendaten</h3>
@@ -191,7 +193,18 @@
     <h3>Darüber einblenden</h3>
     <div id="overlist" class="maplist"></div>
     <label id="kk7timerow">Thermik für <select id="kk7time"><option value="auto">aktuelle Uhrzeit</option><option value="04">morgens</option><option value="07">mittags</option><option value="10">abends</option><option value="all">ganzer Tag</option></select></label>
+    <div id="windrow">
+      <label>Windstationen im Umkreis von <span class="field"><input id="windradius" inputmode="numeric"> km</span></label>
+      <button type="button" id="openwindlist" class="wide"></button>
+    </div>
     <button class="quiet-close wide">Fertig</button>
+  </form>
+</dialog>
+<dialog id="windlist" aria-labelledby="wl-title">
+  <form method="dialog">
+    <div class="row between"><h2 id="wl-title">Windstationen</h2><button class="w-close" aria-label="Schließen">✕</button></div>
+    <p id="wl-info" role="status"></p>
+    <div id="wl-rows"></div>
   </form>
 </dialog>
 <dialog id="wind" aria-labelledby="w-name">
@@ -206,7 +219,7 @@
     </div>
     <div id="w-chart"><div id="w-plot"></div><div id="w-scale"></div></div>
     <p id="w-state" role="status"></p>
-    <p>Quelle: <a id="w-source" target="_blank" rel="noopener"></a> über <a href="https://winds.mobi" target="_blank" rel="noopener">winds.mobi</a>. Ohne Gewähr.</p>
+    <p>Quelle: <a id="w-source" target="_blank" rel="noopener"></a><span id="w-via"></span></p>
   </form>
 </dialog>
 <dialog id="site">

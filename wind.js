@@ -21,13 +21,12 @@ export function arrow({ dir, avg, max }) {
   return `<path d="M0-11L9 10 0 5.5-9 10z" transform="rotate(${Math.round(dir + 180) % 360})" fill="${fill}" stroke="${stroke}" stroke-width="${width}" stroke-linejoin="miter"/>`;
 }
 
-const STEP = 600; // Sekunden je Spalte
-/** Messwerte zu 10-Minuten-Spalten: [{t, avg, max, dir}], älteste zuerst; Lücken fehlen. */
-export function columns(measures) {
+/** Messwerte zu Spalten von step Sekunden: [{t, avg, max, dir}], älteste zuerst; Lücken fehlen. */
+export function columns(measures, step = 600) {
   const groups = new Map();
   for (const m of measures) {
     if (!Number.isFinite(m['w-avg'])) continue;
-    const t = Math.floor(m._id / STEP) * STEP;
+    const t = Math.floor(m._id / step) * step;
     (groups.get(t) ?? groups.set(t, []).get(t)).push(m);
   }
   return [...groups].sort((a, b) => a[0] - b[0]).map(([t, list]) => {
@@ -44,13 +43,14 @@ export function columns(measures) {
 }
 
 const BANDS = [[7, 15, '#98d98e'], [15, 25, '#ffec8b'], [25, 31, '#f8b07c'], [31, 37, '#d67a70'], [37, Infinity, '#666666']];
-const COL = 34, TOP = 26, PLOT = 190, ROW = 30;
+const TOP = 26, PLOT = 190, ROW = 30;
 
 /** Verlauf als zwei SVG: breites Diagramm zum Schieben und feste Skala rechts. */
-export function chart(cols, clock) {
+export function chart(cols, clock, step = 600) {
+  const COL = step > 600 ? 46 : 34;
   const first = cols[0].t;
-  const width = ((cols.at(-1).t - first) / STEP + 1) * COL;
-  const x = (t) => ((t - first) / STEP + 0.5) * COL;
+  const width = ((cols.at(-1).t - first) / step + 1) * COL;
+  const x = (t) => ((t - first) / step + 0.5) * COL;
   const peak = Math.max(...cols.map((c) => c.max ?? c.avg));
   const tick = peak > 75 ? 50 : 20;
   const top = Math.max(50, Math.ceil((peak * 1.12) / 10) * 10);

@@ -21,6 +21,7 @@
   <div id="mapbtns">
     <button id="locate" aria-label="Meine Position"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
     <button id="fit" aria-label="Ganze Route zeigen"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
+    <button id="openlayers" aria-label="Karte wählen"><svg viewBox="0 0 24 24"><path d="M12 3 21 8 12 13 3 8ZM4 12.5 12 17 20 12.5M4 16.5 12 21 20 16.5" stroke-linejoin="round"/></svg></button>
     <button id="openset" aria-label="Einstellungen"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></button>
   </div>
 </main>
@@ -95,9 +96,15 @@
     <p class="muted">Beide Werte hängen zusammen. Trage ein, was du real über Grund erfliegst: Wind und Sinken sind nicht eingerechnet.</p>
     <label>Sicherheitshöhe über Grund <span class="field"><input id="set-safety" inputmode="numeric"> m</span></label>
     <label>Wegpunkt erreicht im Umkreis von <span class="field"><input id="set-radius" inputmode="numeric"> m</span></label>
-    <label>Karte <select id="set-layer"><option value="topo">Topografisch</option><option value="osm">Straßenkarte</option></select></label>
     <p class="muted">Keine Lufträume, Seile oder Leitungen. GPS-Höhe und Geländedaten können um einige Dutzend Meter abweichen. Kein Ersatz für eigene Einschätzung und zugelassene Instrumente.</p>
     <button class="primary wide">Fertig</button>
+  </form>
+</dialog>
+<dialog id="layers">
+  <form method="dialog">
+    <h2>Karte wählen</h2>
+    <div id="layerlist"></div>
+    <button class="quiet-close wide">Abbrechen</button>
   </form>
 </dialog>
 <script src="vendor/leaflet.js"></script>

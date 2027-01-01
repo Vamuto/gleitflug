@@ -42,11 +42,82 @@ const nameOf = (i) => state.route[i].name || (i === 0 ? 'Start' : state.route[i]
 // ---------- Karte ----------
 const map = L.map('map', { zoomControl: false, tap: false }).setView([47.45, 11.2], 9);
 map.attributionControl.setPrefix(false);
+const OSM = '© OpenStreetMap';
+const TOPO = `${OSM}, SRTM | OpenTopoMap (CC-BY-SA)`;
+const HEIGHTS = ' | Höhen: Mapzen/AWS';
+const topo = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 18, maxNativeZoom: 17, crossOrigin: 'anonymous', attribution: TOPO + HEIGHTS });
+// Offener Kartendienst der Bayerischen Vermessungsverwaltung (Daten des BayernAtlas), Quellenangaben laut Nutzungshinweisen
+const bavaria = (id, source, opt) => L.tileLayer(`https://wmtsod{s}.bayernwolke.de/wmts/${id}/smerc/{z}/{x}/{y}`, { subdomains: '123', maxZoom: 18, maxNativeZoom: 17, crossOrigin: 'anonymous', attribution: source && `© Datenquellen: Bayerische Vermessungsverwaltung, ${source} | außerhalb Bayerns: ${TOPO}${HEIGHTS}`, ...opt });
+const byTopo = bavaria('by_amtl_karte', 'GeoBasis-DE / BKG 2021/2023 – Daten verändert');
+const byWeb = bavaria('by_webkarte', 'GeoBasis-DE / BKG 2023 – Daten verändert');
+const byPhoto = bavaria('by_dop', 'GeoBasis-DE / BKG 2023 – Daten verändert, Europäische Union, enthält Copernicus Sentinel-2 Daten 2018, verarbeitet durch das Bundesamt für Kartographie und Geodäsie (BKG)', { maxNativeZoom: 18 });
+const byLabels = bavaria('by_label', '', { zIndex: 2 });
+// eGrundkarte Tirol (CC BY 4.0, data.tirol.gv.at), enthält auch OpenStreetMap-Daten und reicht über die Landesgrenze hinaus
+const tirol = (id, opt) => L.tileLayer(`https://wmts.kartetirol.at/${id}/{z}/{x}/{y}.png`, { maxZoom: 18, crossOrigin: 'anonymous', attribution: `Datenquelle: Land Tirol - data.tirol.gv.at (CC BY 4.0) | ${OSM}-Mitwirkende${HEIGHTS}`, ...opt });
+const tirolNames = () => tirol('gdi_nomenklatur', { zIndex: 2 });
 const layers = {
-  topo: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 18, maxNativeZoom: 17, crossOrigin: 'anonymous', attribution: '© OpenStreetMap, SRTM | OpenTopoMap (CC-BY-SA) | Höhen: Mapzen/AWS' }),
-  osm: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: 'anonymous', attribution: '© OpenStreetMap | Höhen: Mapzen/AWS' }),
+  topo: { name: 'OpenTopoMap', about: 'Wanderkarte mit Höhenlinien, weltweit', parts: [topo] },
+  osm: { name: 'OpenStreetMap', about: 'Straßenkarte, weltweit', parts: [L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: 'anonymous', attribution: OSM + HEIGHTS })] },
+  'by-tk': { name: 'BayernAtlas Topographisch', about: 'Amtliche Karte, nur Bayern', parts: [byTopo] },
+  'by-web': { name: 'BayernAtlas Webkarte', about: 'Übersichtlich und hell, nur Bayern', parts: [byWeb] },
+  'by-luft': { name: 'BayernAtlas Luftbild', about: 'Luftbild mit Beschriftung, nur Bayern', parts: [byPhoto, byLabels] },
+  tirol: { name: 'Tirol Sommerkarte', about: 'Gelände und Gipfel, Tirol und Umgebung', parts: [tirol('gdi_summer'), tirolNames()] },
+  'tirol-luft': { name: 'Tirol Luftbild', about: 'Luftbild mit Gipfelnamen, Tirol und Umgebung', parts: [tirol('gdi_ortho'), tirolNames()] },
 };
-const setLayer = () => { for (const [k, l] of Object.entries(layers)) k === state.layer ? l.addTo(map) : l.remove(); };
+if (!layers[state.layer]) state.layer = 'topo';
+
+// Fehlt eine Kachel (kein Netz, oder OpenTopoMap bricht die HTTP/2-Übertragung ab), den Ausschnitt aus einer gröberen Stufe vergrößern
+function coarser(layer, { x, y, z }, up = 1) {
+  if (up > 4 || z - up < 1) return Promise.reject(new Error('keine gröbere Kachel'));
+  const f = 2 ** up;
+  const c = { x: Math.floor(x / f), y: Math.floor(y / f), z: z - up };
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 512;
+      const size = img.naturalWidth / f;
+      canvas.getContext('2d').drawImage(img, (x - c.x * f) * size, (y - c.y * f) * size, size, size, 0, 0, 512, 512);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.onerror = reject;
+    img.src = L.Util.template(layer._url, { ...c, s: layer._getSubdomain(c) });
+  }).catch(() => coarser(layer, { x, y, z }, up + 1));
+}
+for (const layer of Object.values(layers).flatMap((l) => l.parts)) {
+  layer.on('tileerror', ({ tile, coords }) => {
+    if (tile.replaced) return;
+    tile.replaced = true;
+    coarser(layer, coords).then((src) => { tile.src = src; }).catch(() => {});
+  });
+}
+// Außerhalb Bayerns sind die amtlichen Kacheln durchsichtig: dort OpenTopoMap dahinterlegen
+const probe = Object.assign(document.createElement('canvas'), { width: 16, height: 16 }).getContext('2d', { willReadFrequently: true });
+function hasHoles(img) {
+  probe.clearRect(0, 0, 16, 16);
+  probe.drawImage(img, 0, 0, 16, 16);
+  const px = probe.getImageData(0, 0, 16, 16).data;
+  for (let i = 3; i < px.length; i += 4) if (px[i] < 250) return true;
+  return false;
+}
+for (const layer of [byTopo, byWeb, byPhoto]) {
+  layer.on('tileload', ({ tile, coords }) => {
+    if (!hasHoles(tile)) return;
+    const show = (src) => { tile.style.background = `url("${src}") 0 0 / 100% 100%`; };
+    const direct = coords.z > topo.options.maxNativeZoom ? Promise.reject(new Error('zu fein')) : new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => resolve(img.src);
+      img.onerror = reject;
+      img.src = L.Util.template(topo._url, { ...coords, s: topo._getSubdomain(coords) });
+    });
+    direct.catch(() => coarser(topo, coords)).then(show).catch(() => {});
+  });
+}
+function setLayer() {
+  for (const [key, { parts }] of Object.entries(layers)) for (const part of parts) key === state.layer ? part.addTo(map) : part.remove();
+}
 new ResizeObserver(() => { map.invalidateSize({ pan: false }); if (follow && fix) map.panTo(fix, { animate: false }); }).observe($('stage'));
 
 const line = (opt) => L.polyline([], { interactive: false, ...opt }).addTo(map);
@@ -620,7 +691,6 @@ function fillSettings() {
   $('set-angle').value = num(ratioToAngle(state.ratio), 1);
   $('set-safety').value = state.safety;
   $('set-radius').value = state.radius;
-  $('set-layer').value = state.layer;
 }
 $('openset').onclick = () => { fillSettings(); $('settings').showModal(); };
 const bind = (id, apply) => { $(id).onchange = () => { const v = parse($(id)); if (Number.isFinite(v) && v > 0) apply(v); save(); fillSettings(); update(); }; };
@@ -628,7 +698,21 @@ bind('set-ratio', setRatio);
 bind('set-angle', (v) => { if (v < 45) setRatio(angleToRatio(v)); });
 bind('set-safety', (v) => { state.safety = Math.min(2000, v); });
 bind('set-radius', (v) => { state.radius = Math.min(5000, v); });
-$('set-layer').onchange = (e) => { state.layer = e.target.value; save(); setLayer(); };
+
+// Kartenauswahl
+$('openlayers').onclick = () => {
+  $('layerlist').replaceChildren(...Object.entries(layers).map(([key, { name, about }]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('aria-pressed', key === state.layer);
+    b.innerHTML = '<b></b><small></small>';
+    b.firstChild.textContent = name;
+    b.lastChild.textContent = about;
+    b.onclick = () => { state.layer = key; save(); setLayer(); $('layers').close(); };
+    return b;
+  }));
+  $('layers').showModal();
+};
 
 // ---------- Start ----------
 let preTimer = 0;

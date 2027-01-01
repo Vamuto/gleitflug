@@ -15,7 +15,7 @@ button:disabled{opacity:.35}
 .lab{display:block;font-size:13px;color:var(--muted)}
 .row{display:flex;align-items:center;gap:8px}.between{justify-content:space-between}
 
-#stage{position:relative;flex:1;min-height:0}
+#stage{position:relative;flex:1;min-height:0;container-type:size}
 #map{position:absolute;inset:0;background:#e4e9e6;font:inherit}
 #mapbtns{position:absolute;z-index:500;right:10px;top:calc(10px + env(safe-area-inset-top));display:grid;gap:8px}
 #mapbtns button{width:46px;height:46px;padding:0;background:#fff;box-shadow:0 1px 4px #0006;display:grid;place-items:center}
@@ -118,7 +118,7 @@ dialog p{margin:0;font-size:14px}
 .dot{width:22px;height:22px;border-radius:50%;background:var(--me);border:3px solid #fff;box-shadow:0 1px 4px #0009}
 .arrow svg{width:36px;height:36px;display:block;filter:drop-shadow(0 1px 2px #0009)}
 .hit{width:28px;height:28px;border-radius:50%;background:var(--bad);color:#fff;border:2px solid #fff;display:grid;place-items:center;font:700 15px/1 system-ui}
-.leaflet-control-attribution{font-size:10px}
+.leaflet-control-attribution{font-size:9px;line-height:1.2}
 
 @media (orientation:landscape) and (max-height:520px){
   body{display:grid;grid-template:1fr auto/1fr minmax(340px,46vw)}
@@ -128,3 +128,10 @@ body[data-mode=plan] #list li{gap:6px}
 body[data-mode=plan] #list button{min-width:42px;padding:0}
 body[data-mode=plan] #list .up{margin-right:-2px}
 #list .thermal .num,.wp.thermal i{background:#fff;color:var(--route);border:3px solid var(--route)}
+#layerlist{display:grid;gap:6px}
+#layerlist button{text-align:left;padding:7px 14px;display:grid;gap:2px}
+#layerlist small{font-weight:400;font-size:14px;color:var(--muted)}
+#layerlist [aria-pressed=true]{background:var(--ink);color:#fff}
+#layerlist [aria-pressed=true] small{color:#fff}
+#layerlist [aria-pressed=true] b::after{content:" ✓"}
+@container (max-height:290px){#mapbtns{grid-template-columns:repeat(2,46px)}#notice{right:120px}}

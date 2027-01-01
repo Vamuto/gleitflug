@@ -1,4 +1,4 @@
-import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, altitudeAt, measured } from './glide.js';
+import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, altitudeAt, measured, THERMAL_RANGE } from './glide.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -16,6 +16,16 @@ try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch
 if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* Speicher voll oder gesperrt */ } };
 
+// Thermikpunkt dicht neben p, nördlich davon, damit er auf der Karte erkennbar bleibt
+const beside = (p, climbTo, metresAway = 200) => ({ lat: p.lat + metresAway / 111195, lng: p.lng, name: '', climbTo });
+// Ältere Routen speicherten das Aufdrehen am Wegpunkt selbst: in eigene Punkte umwandeln
+if (!state.thermals) {
+  const old = state.route;
+  state.route = old.flatMap(({ climbTo, ...p }, i) => (climbTo && i > 0 && i < old.length - 1 ? [p, beside(p, climbTo)] : [p]));
+  if (state.flight) state.flight.next += old.slice(1, state.flight.next).filter((p) => p.climbTo).length;
+  state.thermals = true;
+}
+
 let mode = state.flight ? 'fly' : 'plan';
 let plan = null;      // geplanter Gleitpfad ab Start
 let live = null;      // Gleitpfad ab aktueller Position
@@ -27,7 +37,7 @@ let follow = false;
 let gpsError = '';
 let watchId = null;
 
-const nameOf = (i) => state.route[i].name || (i === 0 ? 'Start' : `Punkt ${i}`);
+const nameOf = (i) => state.route[i].name || (i === 0 ? 'Start' : state.route[i].climbTo ? 'Thermik' : `Punkt ${i}`);
 
 // ---------- Karte ----------
 const map = L.map('map', { zoomControl: false, tap: false }).setView([47.45, 11.2], 9);
@@ -66,6 +76,7 @@ map.on('dragstart', () => { follow = false; $('locate').classList.remove('on'); 
 
 // ---------- Route bearbeiten ----------
 function routeChanged() {
+  if (state.route[0]?.climbTo) delete state.route[0].climbTo; // am Start gilt die Starthöhe
   save();
   buildList();
   buildMarks();
@@ -76,18 +87,26 @@ function buildMarks() {
   wpMarks.forEach((m) => m.remove());
   wpMarks = state.route.map((p, i) => {
     const m = L.marker(p, { draggable: mode === 'plan', icon: divIcon('') }).addTo(map);
-    m.on('dragend', () => { const q = m.getLatLng(); p.lat = q.lat; p.lng = q.lng; if (i === 0) state.startAlt = null; save(); update(); });
+    m.on('dragend', () => { const q = m.getLatLng();
+      const t = state.route[i + 1];
+      if (i > 0 && t?.climbTo && distance(p, t) <= THERMAL_RANGE) { t.lat += q.lat - p.lat; t.lng += q.lng - p.lng; } // Thermikpunkt zieht mit
+      p.lat = q.lat; p.lng = q.lng; if (i === 0) state.startAlt = null; save(); update(); });
     return m;
   });
 }
 
+let building = false;
 function buildList() {
+  building = true;
   $('list').replaceChildren(...state.route.map((p, i) => {
     const li = document.createElement('li');
     li.innerHTML = `<span class="num">${i || 'S'}</span><div class="who"><input aria-label="Name" enterkeyhint="done"><small></small></div>
       <div class="arr"><b></b><small class="st"></small></div>
       <button class="up" aria-label="Nach oben" ${i ? '' : 'disabled'}>↑</button><button class="del" aria-label="Löschen">✕</button>`;
-    if (i > 0 && i < state.route.length - 1) li.append(climbRow(p, i));
+    li.classList.toggle('thermal', Boolean(p.climbTo));
+    const t = state.route[i + 1];
+    if (p.climbTo) li.append(heightRow(p));
+    else if (i > 0 && !(t?.climbTo && distance(p, t) <= THERMAL_RANGE)) li.append(addRow(p));
     const inp = li.querySelector('input');
     inp.value = p.name;
     inp.placeholder = nameOf(i);
@@ -103,31 +122,61 @@ function buildList() {
     li.querySelector('.del').onclick = () => { state.route.splice(i, 1); if (i === 0) state.startAlt = null; routeChanged(); };
     return li;
   }));
+  building = false;
 }
 
-// Zeile „Aufdrehen“ unter einem Wegpunkt zwischen Start und Ziel
-function climbRow(p, i) {
+const HEIGHT_INPUT = '<input type="number" inputmode="numeric" enterkeyhint="done" min="0" max="9000" aria-label="Höhe in Meter über Meer">';
+function rowWith(html) {
   const row = document.createElement('div');
   row.className = 'climb';
-  if (!p.climbTo) {
-    row.innerHTML = '<button class="add">↻ Aufdrehen</button>';
-    row.firstChild.onclick = () => {
-      const a = plan?.arrivals[i - 1];
-      if (!a) return;
-      // Vorschlag: was bis zum nächsten Aufdrehen oder Ziel nötig ist, sonst 300 m Gewinn
-      p.climbTo = Math.ceil(Math.max(a.need > a.alt ? a.need : a.alt + 300, 50) / 50) * 50;
+  row.innerHTML = html;
+  return row;
+}
+
+// Unter einem Wegpunkt: Höhe eingeben, danach entsteht daneben der Thermikpunkt
+function addRow(p) {
+  const row = rowWith('<button class="add">↻ Aufdrehen</button>');
+  row.firstChild.onclick = () => {
+    const a = plan?.arrivals[state.route.indexOf(p) - 1];
+    if (!a) return;
+    row.innerHTML = `<label>↻ Aufdrehen auf ${HEIGHT_INPUT} m ü. M.</label><button aria-label="Abbrechen">✕</button><small>Return oder „Fertig“ setzt den Punkt</small>`;
+    const inp = row.querySelector('input');
+    // Vorschlag: was bis zum nächsten Aufdrehen oder Ziel nötig ist, sonst 300 m Gewinn
+    inp.value = Math.ceil(Math.max(a.need > a.alt ? a.need : a.alt + 300, 50) / 50) * 50;
+    let done = false;
+    const finish = (climbTo) => {
+      if (done || building) return;
+      done = true;
+      if (climbTo > 0) {
+        const at = state.route.indexOf(p) + 1;
+        // Auf der Karte gut einen Punktdurchmesser daneben, höchstens 400 m
+        const perPixel = (40075016 * Math.cos((p.lat * Math.PI) / 180)) / 2 ** (map.getZoom() + 8);
+        state.route.splice(at, 0, beside(p, climbTo, Math.min(400, Math.max(150, 34 * perPixel))));
+        if (state.flight && at <= state.flight.next) state.flight.next++;
+      }
       routeChanged();
+      if (climbTo > 0) $('list').children[state.route.indexOf(p) + 1].scrollIntoView({ block: 'nearest' });
     };
-    return row;
-  }
-  row.innerHTML = `<label class="edit">↻ Aufdrehen auf <input type="number" inputmode="numeric" min="0" max="9000" aria-label="Aufdrehen auf Meter über Meer"> m ü. M.</label>
-    <span class="fixed"></span><button aria-label="Aufdrehen entfernen">✕</button><small></small>`;
+    inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); finish(parseFloat(inp.value)); } };
+    // „Fertig“ auf dem iPhone oder Tippen daneben; nicht beim Wechsel in eine andere App
+    inp.onblur = () => setTimeout(() => { if (document.hasFocus()) finish(parseFloat(inp.value)); }, 0);
+    const cancel = row.querySelector('button');
+    cancel.onpointerdown = (e) => e.preventDefault();
+    cancel.onclick = () => finish(0);
+    inp.focus();
+    inp.select();
+  };
+  return row;
+}
+
+// Beim Thermikpunkt selbst: Höhe nachträglich ändern
+function heightRow(p) {
+  const row = rowWith(`<label class="edit">↻ Aufgedreht auf ${HEIGHT_INPUT} m ü. M.</label><small></small>`);
   const inp = row.querySelector('input');
   inp.value = p.climbTo;
   inp.oninput = () => { const v = parseFloat(inp.value); if (v > 0) { p.climbTo = v; save(); update(); } };
-  inp.onchange = () => { if (!(parseFloat(inp.value) > 0)) { delete p.climbTo; routeChanged(); } };
+  inp.onblur = () => { inp.value = p.climbTo; };
   inp.onkeydown = (e) => { if (e.key === 'Enter') inp.blur(); };
-  row.querySelector('button').onclick = () => { delete p.climbTo; routeChanged(); };
   return row;
 }
 
@@ -171,24 +220,23 @@ function render() {
     li.hidden = passed;
     const leg = i ? `+${km(distance(route[i - 1], p))}` : '';
     li.querySelector('.who small').textContent = flying && a ? `noch ${km(a.d)}` : i ? leg : 'Startplatz';
-    // Wer hier aufdreht, fliegt höher weiter: Ankunft → Weiterflug
-    li.querySelector('.arr b').textContent = passed ? '' : a?.dep > a?.alt ? `${num(Math.round(a.alt))} → ${metres(a.dep)}` : metres(alt);
-    li.querySelector('.st').textContent = a ? (a.status === 'ok' || a.status === 'low' ? `${a.status === 'ok' ? '✓' : '!'} ${aglText(a).replace('über', 'ü.')}` : a.status === 'below' ? `✕ ${aglText(a)}` : STATUS[a.status]) : '';
-    const climb = i > 0 && i < route.length - 1 && p.climbTo ? p.climbTo : null;
-    const info = climb && li.querySelector('.climb small');
+    li.querySelector('.arr b').textContent = passed ? '' : metres(alt);
+    const gain = a?.gain ?? 0;
+    const icon = a ? STATUS[a.status][0] : '';
+    li.querySelector('.st').textContent = !a ? '' : a.status === 'blocked' || a.status === 'unknown' ? STATUS[a.status]
+      : gain > 0 && !a.circled ? `${icon} Ankunft ${metres(a.low)}` : `${icon} ${aglText(a).replace('über', 'ü.')}`;
+    const info = p.climbTo && li.querySelector('.climb small');
     if (info) {
-      const need = a?.need == null ? null : Math.ceil(a.need / 10) * 10;
-      li.querySelector('.climb .fixed').textContent = `↻ Aufdrehen auf ${metres(climb)}`;
+      const need = a?.need == null || a.need <= 0 ? null : Math.ceil(a.need / 10) * 10;
       const lost = a?.status === 'blocked' || a?.status === 'below';
-      const short = lost || (a && need !== null && Math.max(climb, a.alt) < need);
+      const short = Boolean(a && (lost || (need !== null && a.alt < need)));
       info.textContent = !a ? '' : lost ? '✕ Ohne Wirkung: Punkt ist nicht erreichbar'
-        : climb <= a.alt ? `${short ? '! ' : ''}Ohne Wirkung: Ankunft schon auf ${metres(a.alt)}${short ? `, nötig ${metres(need)}` : ''}`
-          : `${short ? '!' : '✓'} +${metres(climb - a.alt)}${need !== null && need > 0 ? `, nötig sind ${metres(need)}` : ''}`;
+        : gain > 0 ? `${short ? '!' : '✓'} +${metres(gain)}${need !== null ? `, nötig sind ${metres(need)}` : ''}`
+          : `${short ? '! ' : ''}Ohne Wirkung: Ankunft schon auf ${metres(a.low)}${short ? `, nötig ${metres(need)}` : ''}`;
       info.className = short ? 'short' : '';
     }
-    const badge = a ? STATUS[a.status][0] : '';
     wpMarks[i].setLatLng(p);
-    const html = `<div class="wp${passed ? ' passed' : ''}"><i>${i || 'S'}</i>${passed || alt === null || alt === undefined ? '' : `<span>${badge} ${metres(alt)}${climb && a?.dep > a?.alt ? ` ↻ ${metres(climb)}` : ''}</span>`}</div>`;
+    const html = `<div class="wp${passed ? ' passed' : ''}${p.climbTo ? ' thermal' : ''}"><i>${i || 'S'}</i>${passed || alt === null || alt === undefined ? '' : `<span>${icon} ${gain > 0 ? '↻ ' : ''}${metres(alt)}</span>`}</div>`;
     if (wpMarks[i].lastHtml !== html) { wpMarks[i].lastHtml = html; wpMarks[i].setIcon(divIcon(html)); }
     wpMarks[i].getElement()?.setAttribute('aria-label', nameOf(i));
   });
@@ -213,7 +261,7 @@ function render() {
 
   // Planen
   const total = plan?.total ?? 0;
-  const climbs = plan ? plan.arrivals.reduce((sum, a) => sum + a.dep - a.alt, 0) : 0;
+  const climbs = plan ? plan.arrivals.reduce((sum, a) => sum + a.gain, 0) : 0;
   $('planhint').textContent = route.length === 0 ? 'Tippe auf die Karte, um den Startplatz zu setzen.'
     : route.length === 1 ? 'Tippe weiter, um Wegpunkte anzuhängen. Zum Verschieben Punkt ziehen.'
       : `${route.length - 1} ${route.length === 2 ? 'Wegpunkt' : 'Wegpunkte'}, ${plan ? km(total) : '…'}${plan ? `, Höhenverlust ${metres(total / state.ratio)}` : ''}${climbs > 0 ? `, aufdrehen ${metres(climbs)}` : ''}`;
@@ -243,7 +291,7 @@ function renderSim() {
   const end = plan.hit?.d ?? plan.total;
   simD = Math.min(simD, end);
   const p = along(state.route, simD);
-  const alt = altitudeAt(plan, simD, state.ratio);
+  const alt = altitudeAt(plan, simD);
   const g = ground(p);
   $('s-alt').textContent = metres(alt);
   $('s-agl').textContent = g === null ? '–' : metres(Math.max(0, alt - g));
@@ -280,11 +328,11 @@ function renderFly(flying, next) {
   } else $('f-nav').textContent = 'Warte auf GPS …';
   const a = live?.arrivals[0];
   $('hero').dataset.status = a?.status ?? 'unknown';
-  $('f-arr').textContent = a?.status === 'blocked' && a.agl < 0 ? '–' : metres(a?.alt);
+  $('f-arr').textContent = a?.status === 'blocked' && a.agl < 0 ? '–' : metres(a?.low);
   $('f-status').textContent = a ? STATUS[a.status] : fix ? 'keine GPS-Höhe' : '';
-  $('f-agl').textContent = a && a.status !== 'blocked' ? aglText(a) : '';
+  $('f-agl').textContent = a && a.status !== 'blocked' && a.agl !== null ? aglText({ agl: a.low - a.ground }) : '';
   const planned = plan?.arrivals[next - 1];
-  const diff = a && planned ? Math.round(a.alt - planned.alt) : null;
+  const diff = a && planned ? Math.round(a.low - planned.low) : null;
   $('f-plan').textContent = diff === null ? '' : `${diff >= 0 ? '+' : '−'}${metres(Math.abs(diff))} zum Plan`;
   // In der Thermik am gerade erreichten Wegpunkt: wie viel fehlt noch?
   const at = next > 1 ? state.route[next - 1] : null;
@@ -323,7 +371,7 @@ function chart(path, cursor, firstIndex) {
   });
   s += `<polyline points="${seen.map((q) => pt(q.d, q.alt)).join(' ')}" fill="none" stroke="#b3127f" stroke-width="2.5" stroke-linecap="round"/>`;
   if (path.hit) s += `<circle cx="${x(path.hit.d)}" cy="${y(path.hit.ground)}" r="6" fill="#c01f1f" stroke="#fff" stroke-width="2"/>`;
-  const alt = altitudeAt(path, cursor, state.ratio);
+  const alt = altitudeAt(path, cursor);
   s += `<circle cx="${x(cursor)}" cy="${y(alt)}" r="6" fill="#12202e" stroke="#fff" stroke-width="2"/>`;
   s += `<text x="${l}" y="${H - 4}">Gelände (grau), Gleitpfad (Linie)</text><text x="${W - r}" y="${H - 4}" text-anchor="end">${km(path.total)}</text>`;
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${s}</svg>`;
@@ -374,7 +422,12 @@ function onFix({ coords: c, timestamp }) {
   if (state.flight && fix.acc <= 100) {
     track.addLatLng(fix);
     const n = nextIndex();
-    if (n < state.route.length - 1 && distance(fix, state.route[n]) <= state.radius) setNext(n + 1);
+    if (n < state.route.length - 1 && distance(fix, state.route[n]) <= state.radius) {
+      // Der Thermikpunkt daneben ist damit auch erreicht: Ankunftshöhe gilt ab jetzt für den Punkt danach
+      const t = state.route[n + 1];
+      const beside = t.climbTo && n + 1 < state.route.length - 1 && distance(state.route[n], t) <= THERMAL_RANGE;
+      setNext(n + (beside ? 2 : 1));
+    }
   }
   if (follow) first ? map.setView(fix, Math.max(map.getZoom(), 13)) : map.panTo(fix);
   update();

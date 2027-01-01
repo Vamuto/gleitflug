@@ -15,7 +15,7 @@ const km = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${num(m / 1000, 
 const STATUS = { ok: '✓ reicht', low: '! knapp', below: '✕ zu tief', blocked: '✕ Gelände im Weg', unknown: '? Gelände unbekannt' };
 
 // ---------- Zustand ----------
-const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {}, contest: 'dhv', over: {}, kk7time: 'auto', windradius: 50, showOffset: true };
+const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {}, contest: 'dhv', over: {}, kk7time: 'auto', windradius: 50, showOffset: true, compact: true };
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* beschädigter Speicher: Standardwerte */ }
 // Ein laufender Flug übersteht ein Neuladen, aber nicht den nächsten Tag.
 if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
@@ -879,7 +879,7 @@ function renderOffset(next) {
 function chart(path, cursor, firstIndex) {
   const box = $('chart');
   box.style.display = '';
-  const W = box.clientWidth || $('panel').clientWidth - 34, H = 132;
+  const W = box.clientWidth || $('panel').clientWidth - 34, H = box.clientHeight || 132;
   const l = 46, r = 10, t = 18, b = 18;
   const seen = path.samples.filter((s) => !s.lost);
   const known = path.samples.filter((s) => s.ground !== null);
@@ -998,6 +998,7 @@ function setMode(m) {
   mode = m;
   stopPlay();
   document.body.dataset.mode = m;
+  document.body.classList.toggle('compact', m === 'fly' && state.compact);
   document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-current', b.dataset.to === m));
   buildMarks();
   applySplit();
@@ -1127,8 +1128,9 @@ $('skip').onclick = () => setNext(nextIndex() + 1);
 // ---------- Trennlinie zwischen Karte und unterem Bereich ----------
 const MIN_PANEL = 90, MIN_MAP = 130;
 // Je Modus gemerkt, als Anteil der Bildschirmhöhe
+const splitKey = () => (mode === 'fly' && state.compact ? 'flyCompact' : mode);
 function applySplit() {
-  const part = state.split[mode];
+  const part = state.split[splitKey()];
   if (part) {
     const max = innerHeight - MIN_MAP - $('tabs').offsetHeight - $('splitter').offsetHeight;
     $('sheet').style.setProperty('--limit', `${Math.max(MIN_PANEL, Math.min(max, part * innerHeight))}px`);
@@ -1136,7 +1138,7 @@ function applySplit() {
 }
 function setSplit(px) {
   // Nicht über den Inhalt hinaus merken, sonst schrumpft die Karte bei neuen Wegpunkten wieder
-  state.split[mode] = Math.max(MIN_PANEL, Math.min($('panel').scrollHeight, px)) / innerHeight;
+  state.split[splitKey()] = Math.max(MIN_PANEL, Math.min($('panel').scrollHeight, px)) / innerHeight;
   applySplit();
 }
 let grab = null;
@@ -1195,6 +1197,7 @@ function fillSettings() {
   $('set-radius').value = state.radius;
   $('set-contest').value = state.contest;
   $('set-offset').checked = state.showOffset;
+  $('set-compact').checked = state.compact;
 }
 $('openset').onclick = () => { fillSettings(); $('settings').showModal(); };
 $('openlicenses').onclick = () => { $('licenses').showModal(); $('licenses').scrollTop = 0; };
@@ -1205,6 +1208,13 @@ bind('set-safety', (v) => { state.safety = Math.min(2000, v); });
 bind('set-radius', (v) => { state.radius = Math.min(5000, v); });
 $('set-contest').onchange = () => { state.contest = $('set-contest').value; save(); update(); };
 
+$('set-compact').onchange = () => {
+  state.compact = $('set-compact').checked;
+  save();
+  document.body.classList.toggle('compact', mode === 'fly' && state.compact);
+  applySplit();
+  update();
+};
 $('set-offset').onchange = () => { state.showOffset = $('set-offset').checked; save(); update(); };
 
 // ---------- Routen sichern und importieren ----------

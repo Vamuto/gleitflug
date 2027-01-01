@@ -196,6 +196,21 @@ body[data-mode=plan] #list .up{margin-right:-2px}
 #f-off{display:grid;grid-template-columns:86px 1fr 1fr;align-items:center;gap:4px 10px;border:1px solid var(--line);border-radius:12px;padding:5px 10px 5px 6px}#f-off[hidden],#o-far[hidden]{display:none}
 #f-off div{display:grid}#f-off strong{font-size:22px;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap}#f-off .lab{font-size:13px}#o-view{display:block;width:86px;background:var(--soft);border-radius:8px}
 #o-far{grid-column:1/-1;margin:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#set-offset{flex:none;width:28px;height:28px;accent-color:var(--ink)}
+#set-offset,#set-compact{flex:none;width:28px;height:28px;accent-color:var(--ink)}
 #demobar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;background:#ffe9a8;border-radius:12px;padding:6px 6px 6px 12px;font-size:14px;font-weight:700;line-height:1.25}#demobar button{min-height:44px;padding:0 12px;background:#fff}
 #demobar[hidden],#demo[hidden],#flytoggle[hidden]{display:none}#demo{flex:none;place-items:center}
+/* Flugmodus kompakt: alle Werte ohne Blättern, Höhenprofil und Liste darunter */
+body.compact #sheet{max-height:var(--limit,268px)}
+.compact #splitter{height:20px}
+.compact #panel{gap:6px;padding-top:0}.compact .only-fly{gap:6px}.compact #flybox{gap:5px}
+.compact .next>button{height:44px;width:48px}
+.compact .target .lab{display:none}.compact .target b{font-size:17px;line-height:1.25}.compact #f-nav{display:block;font-size:16px;line-height:1.3;white-space:nowrap}
+.compact #hero{padding:3px 12px;border-radius:10px;min-height:46px;box-sizing:border-box}.compact #hero .lab{font-size:12px;line-height:1}.compact #hero strong{font-size:30px;line-height:1}
+.compact .herosub{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:0 8px;font-size:14px;line-height:1.3}.compact .herosub b{font-size:15px;line-height:1.2}.compact #f-plan{flex:0 0 100%}
+.compact #f-climb{padding:3px 6px;font-size:15px}
+.compact #f-off{grid-template-columns:54px 1fr 1fr;padding:2px 8px 2px 3px;border-radius:10px;gap:0 10px}.compact #o-view{width:54px}
+.compact #f-off strong,.compact .big3 strong,.compact .big4 strong{font-size:18px;line-height:1.1}.compact #f-off .lab,.compact .big3 .lab,.compact .big4 .lab{font-size:12px;line-height:1.2}
+.compact #demobar{padding:2px 2px 2px 10px;font-size:13px;border-radius:10px}.compact #demobar button{min-height:40px}
+.compact #chart{height:96px}
+/* Lange Namen kürzen statt die Spalten zu verbreitern */
+div.only-fly,#flybox{grid-template-columns:minmax(0,1fr)}#f-off{grid-template-columns:86px minmax(0,1fr) minmax(0,1fr)}.compact #f-off{grid-template-columns:54px minmax(0,1fr) minmax(0,1fr)}

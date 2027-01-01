@@ -1,4 +1,4 @@
-import { distance, bearing, ratioToAngle, angleToRatio, glidePath, required, along, altitudeAt, measured, section, planClimbs, mergeThermals } from './glide.js';
+import { distance, bearing, ratioToAngle, angleToRatio, glidePath, required, along, altitudeAt, measured, section, planClimbs, mergeThermals, offset } from './glide.js';
 import { CONTESTS, bestScore, densify, thin } from './score.js';
 import * as windView from './wind.js';
 import { clean, fileName, freeName, fromGpx, sameRoute, toGpx } from './routes.js';
@@ -14,7 +14,7 @@ const km = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${num(m / 1000, 
 const STATUS = { ok: '✓ reicht', low: '! knapp', below: '✕ zu tief', blocked: '✕ Gelände im Weg', unknown: '? Gelände unbekannt' };
 
 // ---------- Zustand ----------
-const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {}, contest: 'dhv', over: {}, kk7time: 'auto', windradius: 50 };
+const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {}, contest: 'dhv', over: {}, kk7time: 'auto', windradius: 50, showOffset: true };
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* beschädigter Speicher: Standardwerte */ }
 // Ein laufender Flug übersteht ein Neuladen, aber nicht den nächsten Tag.
 if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
@@ -842,7 +842,32 @@ function renderFly(flying, next) {
   const missing = target ? target - fix.alt : 0;
   $('f-climb').hidden = !(missing > 0);
   $('f-climb').textContent = missing > 0 ? `↻ Aufdrehen auf ${metres(target)}: noch ${metres(missing)}` : '';
+  renderOffset(next);
   live ? chart(live, 0, next) : $('chart').replaceChildren();
+}
+
+// Abweichung von der geplanten Route: Blick in Flugrichtung, Kreuz = Route, Punkt = eigene Position
+function renderOffset(next) {
+  const r = state.route;
+  const o = state.showOffset && fix ? offset(r[next - 1], r[next], fix) : null;
+  $('f-off').hidden = !o;
+  if (!o) return;
+  const round = (v) => (Math.abs(v) < 1000 ? Math.round(v / 10) * 10 : v);
+  const size = (v) => (Math.abs(v) < 1000 ? metres(Math.abs(round(v))) : km(Math.abs(v)));
+  const leg = plan?.arrivals[next - 1];
+  const up = leg && fix.alt !== null ? fix.alt - (leg.start + (leg.alt - leg.start) * o.t) : null;
+  // Unter 20 m ist die Abweichung im GPS-Rauschen nicht erkennbar
+  $('o-side').textContent = Math.abs(o.side) < 20 ? '✓' : size(o.side);
+  $('o-sidelab').textContent = Math.abs(o.side) < 20 ? 'auf der Route' : `${o.side < 0 ? 'links' : 'rechts'} der Route`;
+  $('o-up').textContent = up === null ? '–' : Math.abs(up) < 20 ? '✓' : metres(Math.abs(round(up)));
+  $('o-uplab').textContent = up === null ? 'Planhöhe unbekannt' : Math.abs(up) < 20 ? 'auf Planhöhe' : `${up < 0 ? 'unter' : 'über'} der Route`;
+  const far = o.before > state.radius ? `${size(o.before)} vor ${nameOf(next - 1)}` : o.after > state.radius ? `${size(o.after)} hinter ${nameOf(next)}` : '';
+  $('o-far').hidden = !far;
+  $('o-far').textContent = far && `Du bist ${far}`;
+  // Nahe Abweichungen groß, weite zum Rand hin gestaucht
+  const at = (v, half, soft) => (half * v) / (Math.abs(v) + soft);
+  const x = at(o.side, 38, 200), y = up === null ? 0 : -at(up, 24, 150);
+  $('o-view').innerHTML = `<path d="M-38 0H38M0-24V24" stroke="#b3127f" stroke-width="2"/><circle r="4" fill="#b3127f"/>${up === null ? `<path d="M${x.toFixed(1)}-24V24" stroke="#0a5bd6" stroke-width="5"/>` : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="7" fill="#0a5bd6" stroke="#fff" stroke-width="2"/>`}`;
 }
 
 function chart(path, cursor, firstIndex) {
@@ -1100,6 +1125,7 @@ function fillSettings() {
   $('set-safety').value = state.safety;
   $('set-radius').value = state.radius;
   $('set-contest').value = state.contest;
+  $('set-offset').checked = state.showOffset;
 }
 $('openset').onclick = () => { fillSettings(); $('settings').showModal(); };
 $('openlicenses').onclick = () => { $('licenses').showModal(); $('licenses').scrollTop = 0; };
@@ -1109,6 +1135,8 @@ bind('set-angle', (v) => { if (v < 45) setRatio(angleToRatio(v)); });
 bind('set-safety', (v) => { state.safety = Math.min(2000, v); });
 bind('set-radius', (v) => { state.radius = Math.min(5000, v); });
 $('set-contest').onchange = () => { state.contest = $('set-contest').value; save(); update(); };
+
+$('set-offset').onchange = () => { state.showOffset = $('set-offset').checked; save(); update(); };
 
 // ---------- Routen sichern und importieren ----------
 const ROUTES_KEY = 'gleitflug.routes.v1';

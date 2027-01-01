@@ -66,7 +66,7 @@ input:not([type=range]),select{min-height:40px;border:1px solid #98a5ae;border-r
 #hero[data-status=below],#hero[data-status=blocked]{background:var(--bad)}
 .herosub{display:grid;text-align:right;font-size:15px}
 .herosub b{font-size:17px}
-.stale #hero,.stale .big4{opacity:.45}
+.stale #hero,.stale #f-off,.stale .big4{opacity:.45}
 
 #chart{height:132px;flex:none}
 #chart svg{display:block;width:100%;height:100%;touch-action:pan-y}
@@ -193,3 +193,7 @@ body[data-mode=plan] #list .up{margin-right:-2px}
 #r-msg{font-weight:700;overflow-wrap:anywhere}#r-msg.bad{color:var(--bad)}
 #r-list{display:grid;gap:6px}#r-list div{display:grid;grid-template-columns:minmax(0,1fr) 48px;gap:6px}
 #r-list div>:first-child{display:grid;gap:2px;text-align:left;padding:8px 12px}#r-list b{overflow-wrap:anywhere}#r-list small{font-weight:400;font-size:13px;color:var(--muted)}
+#f-off{display:grid;grid-template-columns:86px 1fr 1fr;align-items:center;gap:4px 10px;border:1px solid var(--line);border-radius:12px;padding:5px 10px 5px 6px}#f-off[hidden],#o-far[hidden]{display:none}
+#f-off div{display:grid}#f-off strong{font-size:22px;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap}#f-off .lab{font-size:13px}#o-view{display:block;width:86px;background:var(--soft);border-radius:8px}
+#o-far{grid-column:1/-1;margin:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#set-offset{flex:none;width:28px;height:28px;accent-color:var(--ink)}

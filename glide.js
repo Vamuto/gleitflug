@@ -196,3 +196,19 @@ export function section(route, from, to) {
   }
   return [...out, along(route, to)];
 }
+
+/**
+ * Lage von pos zum Abschnitt a → b, in Flugrichtung der Route gesehen.
+ * side: Meter neben der Linie (rechts positiv, links negativ), t: Stelle auf dem Abschnitt (0 bis 1),
+ * before/after: Meter vor dem Anfang oder hinter dem Ende. null, wenn a und b zusammenfallen.
+ */
+export function offset(a, b, pos) {
+  const ky = rad(1) * R;
+  const kx = ky * Math.cos(rad((a.lat + b.lat) / 2));
+  const [dx, dy] = [(b.lng - a.lng) * kx, (b.lat - a.lat) * ky];
+  const [x, y] = [(pos.lng - a.lng) * kx, (pos.lat - a.lat) * ky];
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return null;
+  const on = (x * dx + y * dy) / len;
+  return { side: (x * dy - y * dx) / len, t: Math.max(0, Math.min(1, on / len)), before: Math.max(0, -on), after: Math.max(0, on - len) };
+}

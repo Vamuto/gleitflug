@@ -145,15 +145,17 @@ dialog p{margin:0;font-size:14px}
 body[data-mode=plan] #list li{gap:6px}
 body[data-mode=plan] #list button{min-width:42px;padding:0}
 body[data-mode=plan] #list .up{margin-right:-2px}
-#layerlist{display:grid;gap:6px}
-#layerlist button{text-align:left;padding:7px 14px;display:grid;gap:2px}
-#layerlist small{font-weight:400;font-size:14px;color:var(--muted)}
-#layerlist [aria-pressed=true]{background:var(--ink);color:#fff}
-#layerlist [aria-pressed=true] small{color:#fff}
-#layerlist [aria-pressed=true] b::after{content:" ✓"}
+.maplist{display:grid;gap:6px}
+.maplist button{text-align:left;padding:7px 14px;display:grid;gap:2px}
+.maplist small{font-weight:400;font-size:14px;color:var(--muted)}
+.maplist [aria-pressed=true]{background:var(--ink);color:#fff}
+.maplist [aria-pressed=true] small{color:#fff}
+.maplist [aria-pressed=true] b::after{content:" ✓"}
 #licenses h2:focus{outline:0}
 #licenses section{display:grid;gap:6px;border-top:1px solid #d5dce3;padding-top:12px;overflow-wrap:anywhere}
 #licenses h3{margin:0;font-size:16px}
 #licenses a{color:#0b57a4}
 #licenses ul{margin:0;padding-left:18px;font-size:13px;display:grid;gap:4px}
 @container (max-height:290px){#mapbtns{grid-template-columns:repeat(2,46px)}#notice{right:120px}}
+#layers h3{margin:4px 0 -4px;font-size:16px}
+#score .lab{white-space:nowrap}#score[data-type=fai] #x-type{color:var(--ok);font-weight:700}

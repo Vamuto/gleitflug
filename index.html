@@ -71,6 +71,12 @@
   </div>
   <button id="flytoggle" class="primary wide only-fly">Flug starten</button>
 
+  <div id="score" class="big3" hidden>
+    <div><span class="lab" id="x-lab"></span><strong id="x-dist"></strong></div>
+    <div><span class="lab" id="x-type"></span><strong id="x-km"></strong></div>
+    <div><span class="lab" id="x-contest"></span><strong id="x-points"></strong></div>
+  </div>
+
   <div id="ratiorow" class="row between">
     <div><span class="lab">Gleitzahl</span><b id="r-val"></b> <span id="r-ang" class="muted"></span></div>
     <div class="row"><button id="r-minus" aria-label="Gleitzahl verringern">−</button><button id="r-plus" aria-label="Gleitzahl erhöhen">+</button></div>
@@ -101,6 +107,7 @@
     <p class="muted">Beide Werte hängen zusammen. Trage ein, was du real über Grund erfliegst: Wind und Sinken sind nicht eingerechnet.</p>
     <label>Sicherheitshöhe über Grund <span class="field"><input id="set-safety" inputmode="numeric"> m</span></label>
     <label>Wegpunkt erreicht im Umkreis von <span class="field"><input id="set-radius" inputmode="numeric"> m</span></label>
+    <label>Punkte nach <select id="set-contest"><option value="dhv">DHV-XC</option><option value="xcontest">XContest</option></select></label>
     <p class="muted">Keine Lufträume, Seile oder Leitungen. GPS-Höhe und Geländedaten können um einige Dutzend Meter abweichen. Kein Ersatz für eigene Einschätzung und zugelassene Instrumente.</p>
     <button type="button" id="openlicenses" class="wide">Karten und Lizenzen</button>
     <button class="primary wide">Fertig</button>
@@ -142,6 +149,10 @@
       <p>Außerhalb des Kartengebiets erscheint OpenTopoMap.</p>
     </section>
     <section>
+      <h3>KK7 Thermik und Skyways</h3>
+      <p><a href="https://thermal.kk7.ch" target="_blank" rel="noopener">Paragliding Thermal Maps Project</a> von M. von Känel, Lizenz <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.de" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>. Nur für nichtkommerzielle Nutzung. Die Karten sind halbdurchsichtig dargestellt.</p>
+    </section>
+    <section>
       <h3>Höhendaten</h3>
       <p><a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> von Mapzen, bereitgestellt über Amazon Web Services. <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Einzelheiten zu den Quellen</a></p>
       <ul lang="en">
@@ -168,8 +179,11 @@
 <dialog id="layers">
   <form method="dialog">
     <h2>Karte wählen</h2>
-    <div id="layerlist"></div>
-    <button class="quiet-close wide">Abbrechen</button>
+    <div id="layerlist" class="maplist"></div>
+    <h3>Darüber einblenden</h3>
+    <div id="overlist" class="maplist"></div>
+    <label id="kk7timerow">Thermik für <select id="kk7time"><option value="auto">aktuelle Uhrzeit</option><option value="04">morgens</option><option value="07">mittags</option><option value="10">abends</option><option value="all">ganzer Tag</option></select></label>
+    <button class="quiet-close wide">Fertig</button>
   </form>
 </dialog>
 <script src="vendor/leaflet.js"></script>

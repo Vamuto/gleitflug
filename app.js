@@ -1,4 +1,5 @@
 import { distance, bearing, ratioToAngle, angleToRatio, glidePath, required, along, altitudeAt, measured, section, planClimbs, mergeThermals } from './glide.js';
+import { CONTESTS, bestScore, densify, thin } from './score.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -10,7 +11,7 @@ const km = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${num(m / 1000, 
 const STATUS = { ok: '✓ reicht', low: '! knapp', below: '✕ zu tief', blocked: '✕ Gelände im Weg', unknown: '? Gelände unbekannt' };
 
 // ---------- Zustand ----------
-const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {} };
+const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {}, contest: 'dhv', over: {}, kk7time: 'auto' };
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* beschädigter Speicher: Standardwerte */ }
 // Ein laufender Flug übersteht ein Neuladen, aber nicht den nächsten Tag.
 if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
@@ -71,6 +72,39 @@ const layers = {
   frankreich: { name: 'Frankreich Plan IGN', about: 'Amtliche Karte mit Grenzgebieten', parts: [france] },
 };
 if (!layers[state.layer]) state.layer = 'topo';
+if (!CONTESTS[state.contest]) state.contest = 'dhv';
+
+// Ebenen über der Karte: thermal.kk7.ch, nur nichtkommerziell (CC BY-NC-SA 4.0); src verlangt der Anbieter, Vorausladen ist nicht erlaubt
+const kk7 = (name, maxNativeZoom, opacity) => L.tileLayer(`https://thermal.kk7.ch/tiles/${name}/{z}/{x}/{y}.png?src=${location.hostname}`, { tms: true, maxZoom: 19, maxNativeZoom, opacity, zIndex: 10, crossOrigin: 'anonymous', errorTileUrl: L.Util.emptyImageUrl, attribution: '<a href="https://thermal.kk7.ch" target="_blank" rel="noopener">thermal.kk7.ch</a> CC BY-NC-SA 4.0' });
+const DAYTIMES = { '04': 'morgens', '07': 'mittags', 10: 'abends', all: 'ganzer Tag' };
+const SEASONS = { jan: 'Winter', apr: 'Frühling', jul: 'Sommer', oct: 'Herbst' };
+// KK7 teilt nach Jahreszeit und nach Stunden seit Sonnenaufgang ein (0–7, 5–11, ab 7)
+function thermalNow(now = new Date()) {
+  const season = ['jan', 'apr', 'jul', 'oct'][Math.floor(((now.getMonth() + 1) % 12) / 3)];
+  if (DAYTIMES[state.kk7time]) return [season, state.kk7time];
+  const { lat, lng } = map.getCenter();
+  const day = (now - Date.UTC(now.getUTCFullYear(), 0, 0)) / 864e5;
+  const tilt = -0.4091 * Math.cos((2 * Math.PI * (day + 10)) / 365.25);
+  const light = (Math.acos(Math.max(-1, Math.min(1, -Math.tan((lat * Math.PI) / 180) * Math.tan(tilt)))) * 24) / Math.PI;
+  const sun = (now.getUTCHours() + now.getUTCMinutes() / 60 + lng / 15 + 24) % 24; // mittlere Ortszeit
+  const since = sun - (12 - light / 2);
+  return [season, since < 0 || since > light ? '07' : since < 5 ? '04' : since < 9 ? '07' : '10']; // nachts: Mittag, zum Planen
+}
+const thermalName = ([season, time]) => `${SEASONS[season]}, ${DAYTIMES[time]}`;
+const overlays = {
+  thermals: { name: 'KK7 Thermik', layer: kk7('thermals_all_all', 12, 0.65) },
+  skyways: { name: 'KK7 Skyways', layer: kk7('skyways_all_all', 13, 0.45) },
+};
+let thermalKey = '';
+function setOverlays() {
+  const key = thermalNow().join('_');
+  // Ohne Netz die Karte behalten, die schon geladen ist
+  if (state.over.thermals && key !== thermalKey && (!thermalKey || navigator.onLine)) {
+    thermalKey = key;
+    overlays.thermals.layer.setUrl(`https://thermal.kk7.ch/tiles/thermals_${key}/{z}/{x}/{y}.png?src=${location.hostname}`);
+  }
+  for (const [id, { layer }] of Object.entries(overlays)) state.over[id] ? layer.addTo(map) : layer.remove();
+}
 
 // Fehlt eine Kachel (kein Netz, oder OpenTopoMap bricht die HTTP/2-Übertragung ab), den Ausschnitt aus einer gröberen Stufe vergrößern
 function coarser(layer, { x, y, z }, up = 1) {
@@ -144,6 +178,8 @@ const casing = line({ color: '#fff', weight: 8, opacity: 0.85 });
 const reach = line({ color: '#b3127f', weight: 4 });
 const unreach = line({ color: '#c01f1f', weight: 4, dashArray: '3 9' });
 const track = line({ color: '#0a5bd6', weight: 3 });
+// Gewertetes Dreieck: unter der Route, damit rote Warnungen sichtbar bleiben
+const scored = line({ color: '#0b7a3b', weight: 16, opacity: 0.4 }).bringToBack();
 const divIcon = (html, className = '', size = [0, 0]) => L.divIcon({ html, className, iconSize: size });
 const hitIcon = divIcon('<div class="hit">✕</div>', '', [28, 28]);
 const hitMarks = L.layerGroup().addTo(map);
@@ -393,6 +429,63 @@ function compute() {
     ? glidePath({ origin: fix, points: route.slice(nextIndex()), ratio, safety, ground, launch: distance(fix, route[0]) < 200 }) : null;
 }
 
+// ---------- Geflogene Strecke und Streckenflug-Punkte ----------
+const TRACK_KEY = 'gleitflug.track.v1';
+let flown = []; // Flugweg des laufenden oder letzten Flugs: [{lat,lng}]
+let flownDist = 0;
+let trackSaved = 0;
+try {
+  flown = (JSON.parse(localStorage.getItem(TRACK_KEY)) || []).map(([lat, lng]) => ({ lat, lng }));
+  flownDist = flown.slice(1).reduce((sum, p, i) => sum + distance(flown[i], p), 0);
+  track.setLatLngs(flown);
+} catch { flown = []; }
+function saveTrack() {
+  trackSaved = Date.now();
+  try { localStorage.setItem(TRACK_KEY, JSON.stringify(flown.map((p) => [+p.lat.toFixed(5), +p.lng.toFixed(5)]))); } catch { /* Speicher voll */ }
+}
+function resetTrack() {
+  flown = [];
+  flownDist = 0;
+  scoreCache = { key: '', at: 0, value: null };
+  track.setLatLngs([]);
+  saveTrack();
+}
+function record(p) {
+  const last = flown.at(-1);
+  const step = last ? distance(last, p) : 0;
+  if (last && step < Math.max(15, p.acc)) return; // GPS-Zittern am Boden zählt nicht
+  flown.push({ lat: p.lat, lng: p.lng });
+  flownDist += step;
+  track.addLatLng(p);
+  if (Date.now() - trackSaved > 15000) saveTrack();
+}
+
+let scoreCache = { key: '', at: 0, value: null };
+function score(path, key) {
+  const fresh = scoreCache.key === key;
+  // Im Flug wächst der Weg ständig: höchstens alle 10 s neu rechnen
+  if (fresh || (mode === 'fly' && scoreCache.key.startsWith(`fly ${state.contest}`) && flown.length > 20 && Date.now() - scoreCache.at < 10000)) return scoreCache.value;
+  scoreCache = { key, at: Date.now(), value: bestScore(path(), CONTESTS[state.contest]) };
+  return scoreCache.value;
+}
+function renderScore() {
+  const fly = mode === 'fly';
+  fly ? track.addTo(map) : track.remove(); // beim Planen würde die Spur rote Warnungen verdecken
+  const show = fly ? flown.length > 1 || Boolean(state.flight) : mode === 'plan' && state.route.length > 1;
+  $('score').hidden = !show;
+  const s = !show ? null : fly ? flown.length > 1 && score(() => thin(flown), `fly ${state.contest} ${flown.length}`)
+    : score(() => densify(state.route), `plan ${state.contest} ${state.route.map((p) => [p.lat, p.lng])}`);
+  const dist = fly ? flownDist : state.route.slice(1).reduce((sum, p, i) => sum + distance(state.route[i], p), 0);
+  $('x-lab').textContent = fly ? (state.flight ? 'geflogen' : 'letzter Flug') : 'Route';
+  $('x-dist').textContent = km(dist);
+  $('x-type').textContent = s ? { free: 'Freie Strecke', flat: 'Flaches Dreieck', fai: 'FAI-Dreieck' }[s.type] : 'Wertung';
+  $('x-km').textContent = s ? `${num(s.km, 1)} km` : '–';
+  $('x-contest').textContent = `Punkte ${CONTESTS[state.contest].name}`;
+  $('x-points').textContent = s ? num(s.points, 1) : '–';
+  $('score').dataset.type = s ? s.type : '';
+  scored.setLatLngs(s && s.type !== 'free' ? [...s.turns, s.turns[0]] : []);
+}
+
 let queued = false;
 function update() {
   if (queued) return;
@@ -483,7 +576,7 @@ function render() {
   const climbs = plan ? plan.arrivals.reduce((sum, a) => sum + a.gain, 0) : 0;
   $('planhint').textContent = route.length === 0 ? 'Tippe auf die Karte, um den Startplatz zu setzen.'
     : route.length === 1 ? 'Tippe weiter, um Wegpunkte anzuhängen. Zum Verschieben Punkt ziehen.'
-      : `${route.length - 1} ${route.length === 2 ? 'Wegpunkt' : 'Wegpunkte'}, ${plan ? km(total) : '…'}${plan ? `, Höhenverlust ${metres(total / state.ratio)}` : ''}${climbs > 0 ? `, aufdrehen ${metres(climbs)}` : ''}`;
+      : `${route.length - 1} ${route.length === 2 ? 'Wegpunkt' : 'Wegpunkte'}${plan ? `, Höhenverlust ${metres(total / state.ratio)}` : ''}${climbs > 0 ? `, aufdrehen ${metres(climbs)}` : ''}`;
   $('planhead').hidden = !route.length;
   if (route.length && document.activeElement !== $('startalt')) {
     const g = ground(route[0]);
@@ -495,6 +588,7 @@ function render() {
   $('ratiorow').hidden = route.length < 2;
 
   renderAuto();
+  renderScore();
   renderSim();
   renderFly(flying, next);
   notice();
@@ -652,7 +746,7 @@ function onFix({ coords: c, timestamp }) {
     fixes = fixes.filter((f) => fix.t - f.t <= 60000);
   }
   if (state.flight && fix.acc <= 100) {
-    track.addLatLng(fix);
+    record(fix);
     const n = nextIndex();
     if (n < state.route.length - 1 && distance(fix, state.route[n]) <= state.radius) setNext(n + 1);
   }
@@ -683,7 +777,7 @@ async function keepAwake(on) {
     else if (!on && lock) await lock.release();
   } catch { /* nicht unterstützt: Anleitung empfiehlt, die automatische Sperre abzuschalten */ }
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden && state.flight) keepAwake(true); });
+document.addEventListener('visibilitychange', () => { if (!state.flight) return; document.hidden ? saveTrack() : keepAwake(true); });
 
 // ---------- Bedienung ----------
 function setMode(m) {
@@ -737,10 +831,11 @@ $('flytoggle').onclick = () => {
   if (state.flight) {
     if (!confirm('Flug beenden?')) return;
     state.flight = null;
+    saveTrack();
     keepAwake(false);
   } else {
     state.flight = { next: 1, started: Date.now() };
-    track.setLatLngs([]);
+    resetTrack();
     fixes = [];
     follow = true;
     $('locate').classList.add('on');
@@ -823,6 +918,7 @@ function fillSettings() {
   $('set-angle').value = num(ratioToAngle(state.ratio), 1);
   $('set-safety').value = state.safety;
   $('set-radius').value = state.radius;
+  $('set-contest').value = state.contest;
 }
 $('openset').onclick = () => { fillSettings(); $('settings').showModal(); };
 $('openlicenses').onclick = () => { $('licenses').showModal(); $('licenses').scrollTop = 0; };
@@ -831,6 +927,7 @@ bind('set-ratio', setRatio);
 bind('set-angle', (v) => { if (v < 45) setRatio(angleToRatio(v)); });
 bind('set-safety', (v) => { state.safety = Math.min(2000, v); });
 bind('set-radius', (v) => { state.radius = Math.min(5000, v); });
+$('set-contest').onchange = () => { state.contest = $('set-contest').value; save(); update(); };
 
 // Kartenauswahl
 $('openlayers').onclick = () => {
@@ -844,8 +941,25 @@ $('openlayers').onclick = () => {
     b.onclick = () => { state.layer = key; save(); setLayer(); $('layers').close(); };
     return b;
   }));
+  showOverlays();
   $('layers').showModal();
+  $('layers').scrollTop = 0;
 };
+function showOverlays() {
+  $('overlist').replaceChildren(...Object.entries(overlays).map(([id, { name }]) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('aria-pressed', Boolean(state.over[id]));
+    b.innerHTML = '<b></b><small></small>';
+    b.firstChild.textContent = name;
+    b.lastChild.textContent = id === 'thermals' ? `Wahrscheinliche Thermik: ${thermalName(thermalNow())}` : 'Häufig geflogene Strecken';
+    b.onclick = () => { state.over = { ...state.over, [id]: !state.over[id] }; save(); setOverlays(); showOverlays(); };
+    return b;
+  }));
+  $('kk7time').value = state.kk7time;
+  $('kk7timerow').hidden = !state.over.thermals;
+}
+$('kk7time').onchange = () => { state.kk7time = $('kk7time').value; save(); setOverlays(); showOverlays(); };
 
 // ---------- Start ----------
 let preTimer = 0;
@@ -856,6 +970,8 @@ onTerrain(() => {
 });
 setInterval(() => { if (terrainFailed() && navigator.onLine) update(); notice(); }, 1000);
 setLayer();
+setOverlays();
+setInterval(setOverlays, 60000);
 buildList();
 setMode(mode);
 map.invalidateSize({ pan: false });

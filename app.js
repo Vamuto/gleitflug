@@ -54,7 +54,8 @@ const byPhoto = bavaria('by_dop', 'GeoBasis-DE / BKG 2023 – Daten verändert, 
 const byLabels = bavaria('by_label', '', { zIndex: 2 });
 // eGrundkarte Tirol (CC BY 4.0, data.tirol.gv.at), enthält auch OpenStreetMap-Daten und reicht über die Landesgrenze hinaus
 const tirol = (id, opt) => L.tileLayer(`https://wmts.kartetirol.at/${id}/{z}/{x}/{y}.png`, { maxZoom: 18, crossOrigin: 'anonymous', attribution: `Datenquelle: Land Tirol - data.tirol.gv.at (CC BY 4.0) | ${OSM}-Mitwirkende${HEIGHTS}`, ...opt });
-const tirolNames = () => tirol('gdi_nomenklatur', { zIndex: 2 });
+// Für Ausschnitte ohne Namen liefert der Dienst ungültige Bilder: dann durchsichtig lassen
+const tirolNames = () => tirol('gdi_nomenklatur', { zIndex: 2, errorTileUrl: L.Util.emptyImageUrl });
 const layers = {
   topo: { name: 'OpenTopoMap', about: 'Wanderkarte mit Höhenlinien, weltweit', parts: [topo] },
   osm: { name: 'OpenStreetMap', about: 'Straßenkarte, weltweit', parts: [L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, crossOrigin: 'anonymous', attribution: OSM + HEIGHTS })] },
@@ -87,7 +88,7 @@ function coarser(layer, { x, y, z }, up = 1) {
 }
 for (const layer of Object.values(layers).flatMap((l) => l.parts)) {
   layer.on('tileerror', ({ tile, coords }) => {
-    if (tile.replaced) return;
+    if (tile.replaced || layer.options.errorTileUrl) return;
     tile.replaced = true;
     coarser(layer, coords).then((src) => { tile.src = src; }).catch(() => {});
   });

@@ -4,6 +4,7 @@ import { DEMO_ROUTE, demoFixes } from './demo.js';
 import * as windView from './wind.js';
 import { clean, fileName, freeName, fromGpx, sameRoute, toGpx } from './routes.js';
 import { LINKED, windStore } from './wind-sources.js';
+import { KINDS, around, check, covered, inside as contains, unpack } from './airspace.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -15,7 +16,7 @@ const km = (m) => (m < 1000 ? `${Math.round(m / 10) * 10} m` : `${num(m / 1000, 
 const STATUS = { ok: '✓ reicht', low: '! knapp', below: '✕ zu tief', blocked: '✕ Gelände im Weg', unknown: '? Gelände unbekannt' };
 
 // ---------- Zustand ----------
-const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {}, contest: 'dhv', over: {}, kk7time: 'auto', windradius: 50, showOffset: true, compact: true };
+const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, layer: 'topo', flight: null, hintSeen: false, split: {}, contest: 'dhv', over: {}, kk7time: 'auto', windradius: 50, showOffset: true, compact: true, airwarn: true, airfly: true, airmax: 3000 };
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* beschädigter Speicher: Standardwerte */ }
 // Ein laufender Flug übersteht ein Neuladen, aber nicht den nächsten Tag.
 if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
@@ -101,7 +102,156 @@ const overlays = {
   skyways: { name: 'KK7 Skyways', layer: kk7('skyways_all_all', 13, 0.45) },
   sites: { name: 'Start- und Landeplätze', layer: L.layerGroup([], { attribution: 'Plätze: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }) },
   wind: { name: 'Windstationen', layer: L.layerGroup([], { attribution: 'Wind: <a href="https://winds.mobi" target="_blank" rel="noopener">winds.mobi</a>, DWD, GeoSphere, LWD Tirol' }) },
+  air: { name: 'Lufträume', layer: L.layerGroup([], { attribution: 'Lufträume: © DFS, Austro Control, SHV' }) },
 };
+
+// Lufträume: amtliche Daten, liegen der App bei (tools/build-airspaces.py), damit Warnungen auch ohne Netz kommen
+let air = null;
+let airFailed = false;
+async function loadAir() {
+  if (air) return;
+  try { air = unpack(await (await fetch('airspaces.json')).json()); airFailed = false; } catch { airFailed = true; setTimeout(loadAir, 15000); }
+  placeAir();
+  update();
+}
+map.createPane('air').style.cssText = 'z-index:350;pointer-events:none';
+const airDraw = L.svg({ pane: 'air', padding: 0.3 });
+const AIR_COLOR = { CTR: '#c01f1f', R: '#c01f1f', CD: '#3b3fb5', Q: '#955600', TMZ: '#46555f', RMZ: '#46555f' };
+const airStyle = (a, strong) => ({ pane: 'air', renderer: airDraw, interactive: false, color: AIR_COLOR[a.kind], weight: strong ? 4 : 2, opacity: 0.9, dashArray: a.when ? '7 5' : null, fillOpacity: strong ? 0.22 : a.kind === 'CTR' || a.kind === 'R' ? 0.1 : 0.05 });
+const airMarks = new Map();
+let airHits = { hits: [], gap: 0 }; // Ergebnis für die geplante Route
+const airShort = (v) => (v.g === 0 ? 'Boden' : v.m !== undefined ? num(v.m) : v.f !== undefined ? `FL ${flightLevel(v.f)}` : `${num(v.g)} ü. Gr.`);
+const flightLevel = (m) => Math.round(m / 30.48 / 5) * 5;
+function airLimit(v) {
+  const msl = v.m !== undefined ? metres(v.m) : v.f !== undefined ? `FL\u00a0${flightLevel(v.f)} (rund ${metres(Math.round(v.f / 10) * 10)})` : '';
+  if (v.g === undefined) return msl;
+  return msl ? `${msl}, mindestens ${metres(v.g)} über Grund` : v.g ? `${metres(v.g)} über Grund` : 'Boden';
+}
+function placeAir() {
+  const zoom = map.getZoom();
+  const box = map.getBounds().pad(0.2);
+  const seen = (a) => box.intersects([[a.box[0], a.box[1]], [a.box[2], a.box[3]]]);
+  const hit = new Set(state.airwarn && mode !== 'fly' ? airHits.hits.map((h) => h.a) : []);
+  const wanted = air ? air.list.filter((a) => seen(a) && (hit.has(a) || (state.over.air && zoom >= 8 && Math.max(a.lo.m ?? 0, a.lo.f ?? 0) <= state.airmax))) : [];
+  const keep = new Set(wanted);
+  for (const [a, m] of airMarks) if (!keep.has(a) || m.strong !== hit.has(a)) { m.shape.remove(); m.label?.remove(); airMarks.delete(a); }
+  const view = map.getSize(), spots = [];
+  const keys = $('mapbtns');
+  for (let y = 1; y < 8; y++) for (let x = 0; x < 5; x++) {
+    const at = [85 + (x * (view.x - 170)) / 4, (y * view.y) / 8];
+    if (at[0] + 85 < keys.offsetLeft || at[1] - 20 > keys.offsetTop + keys.offsetHeight) spots.push(at);
+  }
+  const used = [], points = state.route.map((p) => map.latLngToContainerPoint(p));
+  for (const a of wanted.sort((p, q) => hit.has(q) - hit.has(p))) {
+    const strong = hit.has(a);
+    if (!airMarks.has(a)) airMarks.set(a, { strong, shape: L.polygon(a.pts, airStyle(a, strong)).addTo(map) });
+    const mark = airMarks.get(a);
+    mark.label?.remove();
+    mark.label = null;
+    if (zoom < (strong ? 8 : 10) || used.length >= 24) continue;
+    // Schild an eine freie Stelle im sichtbaren Teil; Antippen zeigt die Einzelheiten
+    const free = spots.find(([x, y]) => !used.some(([u, v]) => Math.abs(u - x) < 160 && Math.abs(v - y) < 30) && !points.some((p) => Math.abs(p.x - x) < 95 && Math.abs(p.y - y) < 28) && contains(a, map.containerPointToLatLng([x, y])));
+    if (!free) continue;
+    used.push(free);
+    const html = `<div class="airtag" style="--c:${AIR_COLOR[a.kind]}"><b>${a.kind === 'CD' ? a.cls : a.kind}${a.when ? ' ◷' : ''}</b>${airShort(a.lo)}–${airShort(a.hi)}</div>`;
+    mark.label = L.marker(map.containerPointToLatLng(free), { icon: L.divIcon({ html, className: '', iconSize: [0, 0] }), zIndexOffset: -2500, alt: a.name }).on('click', () => openAir(a)).addTo(map);
+  }
+}
+function openAir(a) {
+  const box = $('sitebox');
+  box.replaceChildren();
+  const add = (tag, text, className = '') => { const el = document.createElement(tag); el.textContent = text; el.className = className; box.append(el); };
+  add('h2', a.name);
+  add('p', `${KINDS[a.kind]}${a.cls && a.kind !== 'CD' ? `, Klasse ${a.cls}` : ''}`);
+  add('p', `Von: ${airLimit(a.lo)}`);
+  add('p', `Bis: ${airLimit(a.hi)}`);
+  if (a.when) add('p', `Aktiv ${a.when}. Im Zweifel als aktiv ansehen.`, 'warn');
+  add('small', airStand());
+  $('site').showModal();
+}
+const day = (iso) => iso.split('-').reverse().map(Number).join('.');
+const airOld = () => air && new Date().toISOString().slice(0, 10) >= air.until;
+const airStand = () => (!air ? 'Luftraumdaten sind nicht geladen.' : `${airOld() ? 'Veraltet: ' : ''}Stand ${day(air.from)}, nächste amtliche Änderung ${day(air.until)}. Kurzfristige Sperrungen (NOTAM, DABS) sind nicht enthalten. Ohne Gewähr.`);
+
+// Warnung zur geplanten Route
+let airKey = '';
+function checkAir() {
+  const key = !air || !plan || !state.airwarn ? '' : JSON.stringify([state.route.map((p) => [p.lat, p.lng, p.climbTo]), state.ratio, plan.samples[0].alt, plan.samples.reduce((n, s) => n + (s.ground === null), 0)]);
+  if (key === airKey) return;
+  airKey = key;
+  airHits = key ? check(air, state.route, plan) : { hits: [], gap: 0 };
+  placeAir();
+}
+function renderAirWarn(flying) {
+  const box = $('airwarn');
+  const on = state.airwarn && !flying && state.route.length > 1;
+  const real = airHits.hits.filter((h) => !h.near), firm = real.filter((h) => !h.a.soft);
+  const main = !on ? '' : airFailed && !air ? 'Luftraumdaten nicht geladen: Route ungeprüft'
+    : firm.length ? (firm.length === 1 ? `Luftraum verletzt: ${firm[0].a.name}` : `Route verletzt ${firm.length} Lufträume`)
+      : real.length ? (real.length === 1 ? `Zeitweise gesperrt: ${real[0].a.name}` : `Route durch ${real.length} zeitweise aktive Lufträume`)
+        : airHits.hits.length ? `Knapp unter ${airHits.hits[0].a.name}`
+          : airHits.gap > 500 ? `Keine Luftraumdaten für ${km(airHits.gap)} der Route`
+            : plan && airOld() ? 'Luftraumdaten sind veraltet' : '';
+  const text = main + (on && airHits.hits.length ? `${airHits.gap > 500 ? '. Teils fehlen Daten' : ''}${airOld() ? '. Daten veraltet' : ''}` : '');
+  box.hidden = !text;
+  box.dataset.level = firm.length ? 'bad' : 'low';
+  if ($('a-text').textContent !== text) $('a-text').textContent = text;
+}
+function renderAirList() {
+  const note = (text) => { const p = document.createElement('p'); p.textContent = text; return p; };
+  $('a-rows').replaceChildren(...airHits.hits.map((h) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.level = h.near || h.a.soft ? 'low' : 'bad';
+    for (const tag of ['b', 'span', 'small']) b.append(document.createElement(tag));
+    const [title, what, more] = b.children;
+    title.textContent = h.a.name;
+    what.textContent = h.near ? `Nur ${metres(Math.max(0, -h.over))} unter der Untergrenze` : `${h.a.when ? `${h.a.soft ? 'Zeitweise gesperrt' : 'Aktiv'} ${h.a.when}. ` : ''}${Number.isFinite(h.over) ? `Bis ${metres(h.over)} über der Untergrenze` : 'Beginnt am Boden'}`;
+    more.textContent = `${KINDS[h.a.kind]}, ${airLimit(h.a.lo)} bis ${airLimit(h.a.hi)}. Auf der Route von ${km(h.from)} bis ${km(h.to)}, ab Abschnitt zu ${nameOf(h.leg)}`;
+    b.onclick = () => { $('airlist').close(); follow = false; map.setView(h, Math.max(map.getZoom(), 12)); };
+    return b;
+  }), ...(airHits.gap > 500 ? [note(`Für ${km(airHits.gap)} der Route gibt es hier keine Luftraumdaten. Enthalten sind Deutschland, Österreich und die Schweiz.`)] : []));
+  $('a-stand').textContent = airStand();
+}
+
+// Im Flug: nächster Luftraum in der Höhe und zur Seite
+function renderAirFly() {
+  const box = $('f-air');
+  box.hidden = !(state.airfly && mode === 'fly' && fix);
+  if (box.hidden) return;
+  const set = (id, value, label, turn = null) => {
+    $(id).textContent = value;
+    if (turn !== null) $(id).insertAdjacentHTML('afterbegin', `<i style="transform:rotate(${Math.round(turn)}deg)">↑</i>`);
+    $(`${id}lab`).textContent = label;
+  };
+  const head = (text) => { $('a-in').hidden = !text; $('a-in').textContent = text; };
+  box.dataset.level = '';
+  if (!air || fix.alt === null) {
+    head(!air ? (airFailed ? 'Luftraumdaten nicht geladen' : 'Luftraumdaten werden geladen …') : 'Ohne GPS-Höhe keine Luftraumwarnung');
+    set('a-level', '–', 'in der Höhe');
+    set('a-side', '–', 'zur Seite');
+    return;
+  }
+  const r = around(air, fix, ground);
+  const wind8 = (b) => ['N', 'NO', 'O', 'SO', 'S', 'SW', 'W', 'NW'][Math.round(b / 45) % 8];
+  const far = (d) => (d < 1000 ? metres(Math.round(d / 10) * 10) : km(d));
+  const turn = (to) => (fix.heading === null ? null : to - fix.heading);
+  const name = (a) => `${a.soft ? 'zeitweise: ' : ''}${a.name}`;
+  if (r.in.length) {
+    const now = r.in.sort((x, y) => x.a.soft - y.a.soft)[0];
+    box.dataset.level = now.a.soft ? 'low' : 'bad';
+    head(`${now.a.soft ? '! Zeitweise gesperrt' : '✕ Im Luftraum'}: ${now.a.name}${r.in.length > 1 ? ` und ${r.in.length - 1} weitere` : ''}`);
+    const below = Number.isFinite(r.down);
+    below || r.up < 1000 ? set('a-level', below ? `↓ ${far(r.down)}` : `↑ ${far(r.up)}`, below ? 'nach unten hinaus' : 'nach oben hinaus') : set('a-level', '–', 'reicht bis zum Boden');
+    set('a-side', `${far(now.side)} ${wind8(now.to)}`, 'zum Rand', turn(now.to));
+    return;
+  }
+  const close = (r.level && Math.abs(r.level.gap) < 150) || (r.side && r.side.d < 500);
+  box.dataset.level = close ? 'low' : '';
+  head(!covered(air, fix) ? 'Hier keine oder unvollständige Luftraumdaten' : airOld() ? 'Luftraumdaten sind veraltet' : '');
+  r.level ? set('a-level', `${r.level.gap > 0 ? '↑' : '↓'} ${far(Math.abs(r.level.gap))}`, name(r.level.a)) : set('a-level', '–', 'keiner über dir');
+  r.side ? set('a-side', `${far(r.side.d)} ${wind8(r.side.to)}`, name(r.side.a), turn(r.side.to)) : set('a-side', '–', 'keiner bis 50 km');
+}
 
 // Windstationen im Umkreis der Kartenmitte, Quellen siehe wind-sources.js
 const WIND_OLD = 1800, WIND_GONE = 10800; // Sekunden: blass, ausgeblendet
@@ -283,6 +433,7 @@ function setOverlays() {
   for (const [id, { layer }] of Object.entries(overlays)) state.over[id] ? layer.addTo(map) : layer.remove();
   if (state.over.sites) loadSites();
   placeSites();
+  placeAir();
   setWind();
 }
 
@@ -477,7 +628,7 @@ function placeAddMarks() {
     m.getElement().setAttribute('aria-label', `Punkt zwischen ${nameOf(k)} und ${nameOf(k + 1)} einfügen`);
   });
 }
-map.on('moveend resize', () => { placeAddMarks(); placeLabels(); placeSites(); setWind(); });
+map.on('moveend resize', () => { placeAddMarks(); placeLabels(); placeSites(); placeAir(); setWind(); });
 
 function buildList() {
   $('list').replaceChildren(...state.route.map((p, i) => {
@@ -672,7 +823,7 @@ let queued = false;
 function update() {
   if (queued) return;
   queued = true;
-  setTimeout(() => { queued = false; compute(); render(); }, 20);
+  setTimeout(() => { queued = false; compute(); checkAir(); render(); }, 20);
 }
 
 // ---------- Anzeigen ----------
@@ -774,6 +925,8 @@ function render() {
   renderScore();
   renderSim();
   renderFly(flying, next);
+  renderAirWarn(flying);
+  renderAirFly();
   notice();
   drawScrollbar();
 }
@@ -1001,6 +1154,7 @@ function setMode(m) {
   document.body.classList.toggle('compact', m === 'fly' && state.compact);
   document.querySelectorAll('#tabs button').forEach((b) => b.setAttribute('aria-current', b.dataset.to === m));
   buildMarks();
+  placeAir();
   applySplit();
   $('panel').scrollTop = 0;
   if (m === 'fly') startGps();
@@ -1189,6 +1343,7 @@ $('sbar').onpointermove = (e) => {
 $('sbar').onpointerup = $('sbar').onpointercancel = () => { barGrab = null; };
 
 // Einstellungen
+const TOP_AIR = 6000;
 const parse = (el) => parseFloat(el.value.replace(',', '.'));
 function fillSettings() {
   $('set-ratio').value = num(state.ratio, 1);
@@ -1198,6 +1353,10 @@ function fillSettings() {
   $('set-contest').value = state.contest;
   $('set-offset').checked = state.showOffset;
   $('set-compact').checked = state.compact;
+  $('set-air').checked = Boolean(state.over.air);
+  $('set-airmax').value = state.airmax;
+  $('set-airwarn').checked = state.airwarn;
+  $('set-airfly').checked = state.airfly;
 }
 $('openset').onclick = () => { fillSettings(); $('settings').showModal(); };
 $('openlicenses').onclick = () => { $('licenses').showModal(); $('licenses').scrollTop = 0; };
@@ -1215,6 +1374,11 @@ $('set-compact').onchange = () => {
   applySplit();
   update();
 };
+bind('set-airmax', (v) => { state.airmax = Math.min(TOP_AIR, v); placeAir(); });
+$('set-air').onchange = () => { state.over = { ...state.over, air: $('set-air').checked }; save(); setOverlays(); };
+$('set-airwarn').onchange = () => { state.airwarn = $('set-airwarn').checked; save(); update(); };
+$('set-airfly').onchange = () => { state.airfly = $('set-airfly').checked; save(); update(); };
+$('airwarn').onclick = () => { renderAirList(); $('airlist').showModal(); $('airlist').scrollTop = 0; };
 $('set-offset').onchange = () => { state.showOffset = $('set-offset').checked; save(); update(); };
 
 // ---------- Routen sichern und importieren ----------
@@ -1340,7 +1504,7 @@ function showOverlays() {
     b.setAttribute('aria-pressed', Boolean(state.over[id]));
     b.innerHTML = '<b></b><small></small>';
     b.firstChild.textContent = name;
-    b.lastChild.textContent = id === 'thermals' ? `Wahrscheinliche Thermik: ${thermalName(thermalNow())}` : id === 'sites' ? '▲ Start, ▼ Landung, hell: nur eingeschränkt' : id === 'wind' ? (state.over.wind && wind.missing().length ? `Gerade nicht erreichbar: ${wind.missing().join(', ')}` : 'Wind | Böen in km/h, blass: älter als 30 Minuten') : 'Häufig geflogene Strecken';
+    b.lastChild.textContent = id === 'thermals' ? `Wahrscheinliche Thermik: ${thermalName(thermalNow())}` : id === 'sites' ? '▲ Start, ▼ Landung, hell: nur eingeschränkt' : id === 'wind' ? (state.over.wind && wind.missing().length ? `Gerade nicht erreichbar: ${wind.missing().join(', ')}` : 'Wind | Böen in km/h, blass: älter als 30 Minuten') : id === 'air' ? `Untergrenze bis ${metres(state.airmax)}, gestrichelt: zeitweise aktiv` : 'Häufig geflogene Strecken';
     b.onclick = () => { state.over = { ...state.over, [id]: !state.over[id] }; save(); setOverlays(); showOverlays(); };
     return b;
   }));
@@ -1368,6 +1532,7 @@ onTerrain(() => {
 setInterval(() => { if (terrainFailed() && navigator.onLine) update(); notice(); }, 1000);
 setLayer();
 setOverlays();
+loadAir();
 setInterval(setOverlays, 60000);
 buildList();
 setMode(mode);

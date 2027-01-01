@@ -29,6 +29,7 @@
 <div id="splitter" role="separator" aria-orientation="horizontal" aria-label="Höhe des unteren Bereichs" tabindex="0"><i></i></div>
 <div id="sheet">
 <section id="panel">
+  <button id="airwarn" role="alert" hidden><span id="a-text"></span><i aria-hidden="true">›</i></button>
   <div class="only-plan">
     <p id="planhint" class="hint"></p>
     <div id="planhead" class="row between">
@@ -69,6 +70,11 @@
         <div><strong id="o-up"></strong><span class="lab" id="o-uplab"></span></div>
         <p id="o-far" hidden></p>
       </div>
+    </div>
+    <div id="f-air" hidden>
+      <b id="a-in" hidden></b>
+      <div><strong id="a-level"></strong><span class="lab" id="a-levellab"></span></div>
+      <div><strong id="a-side"></strong><span class="lab" id="a-sidelab"></span></div>
     </div>
     <div class="big4">
       <div><span class="lab">Höhe</span><strong id="f-alt">–</strong></div>
@@ -118,8 +124,14 @@
     <label>Wegpunkt erreicht im Umkreis von <span class="field"><input id="set-radius" inputmode="numeric"> m</span></label>
     <label>Flugdaten kompakt anzeigen (mehr Platz für die Karte) <input id="set-compact" type="checkbox"></label>
     <label>Im Flug die Abweichung von der Route anzeigen <input id="set-offset" type="checkbox"></label>
+    <h3>Lufträume</h3>
+    <label>Auf der Karte einblenden <input id="set-air" type="checkbox"></label>
+    <label>Nur mit Untergrenze bis <span class="field"><input id="set-airmax" inputmode="numeric"> m</span></label>
+    <label>Warnen, wenn die Route einen Luftraum verletzt <input id="set-airwarn" type="checkbox"></label>
+    <label>Im Flug den nächsten Luftraum anzeigen <input id="set-airfly" type="checkbox"></label>
+    <h3>Wertung</h3>
     <label>Punkte nach <select id="set-contest"><option value="dhv">DHV-XC</option><option value="xcontest">XContest</option></select></label>
-    <p class="muted">Keine Lufträume, Seile oder Leitungen. GPS-Höhe und Geländedaten können um einige Dutzend Meter abweichen. Kein Ersatz für eigene Einschätzung und zugelassene Instrumente.</p>
+    <p class="muted">Lufträume nur für Deutschland, Österreich und die Schweiz, ohne kurzfristige Sperrungen (NOTAM, DABS). Seile und Leitungen fehlen. GPS-Höhe und Geländedaten können um einige Dutzend Meter abweichen. Kein Ersatz für eigene Einschätzung und zugelassene Instrumente.</p>
     <button type="button" id="openlicenses" class="wide">Karten und Lizenzen</button>
     <button class="primary wide">Fertig</button>
   </form>
@@ -174,6 +186,11 @@
       <p>Tirol: <a href="https://lawinen.report/more/open-data" target="_blank" rel="noopener">Lawinenwarndienst des Landes Tirol</a>, CC BY 4.0. Österreich: <a href="https://data.hub.geosphere.at/dataset/tawes-v1-10min" target="_blank" rel="noopener">GeoSphere Austria</a>, CC BY 4.0, Werte in km/h umgerechnet. Alle Angaben ohne Gewähr.</p>
     </section>
     <section>
+      <h3>Lufträume</h3>
+      <p>Deutschland: © <a href="https://aip.dfs.de/datasets/" target="_blank" rel="noopener">DFS Deutsche Flugsicherung GmbH</a>, <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a>. Österreich: <a href="https://www.austrocontrol.at/piloten/vor_dem_flug/aim_produkte/luftraumstruktur" target="_blank" rel="noopener">Austro Control</a>. Schweiz: <a href="https://airspace.shv-fsvl.ch" target="_blank" rel="noopener">SHV/FSVL</a>. Ländergrenzen: Natural Earth.</p>
+      <p>Auszug, Umrisse vereinfacht und Höhen in Meter umgerechnet, als <a href="airspaces.json" target="_blank">airspaces.json</a>. Ohne Gewähr, ersetzt nicht die amtliche Flugvorbereitung.</p>
+    </section>
+    <section>
       <h3>Höhendaten</h3>
       <p><a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> von Mapzen, bereitgestellt über Amazon Web Services. <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Einzelheiten zu den Quellen</a></p>
       <ul lang="en">
@@ -225,6 +242,13 @@
     <button type="button" id="r-import" class="wide">Datei importieren (GPX)</button>
     <input id="r-pick" type="file" hidden>
     <p>In der App gesicherte Routen liegen nur auf diesem Gerät. Als Datei kannst du sie aufheben, weitergeben und auf einem anderen Gerät importieren.</p>
+  </form>
+</dialog>
+<dialog id="airlist" aria-labelledby="al-title">
+  <form method="dialog">
+    <div class="row between"><h2 id="al-title">Lufträume auf der Route</h2><button class="w-close" aria-label="Schließen">✕</button></div>
+    <div id="a-rows"></div>
+    <p id="a-stand" class="muted"></p>
   </form>
 </dialog>
 <dialog id="windlist" aria-labelledby="wl-title">

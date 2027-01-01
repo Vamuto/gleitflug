@@ -1,5 +1,6 @@
 import { distance, bearing, ratioToAngle, angleToRatio, glidePath, required, along, altitudeAt, measured, section, planClimbs, mergeThermals } from './glide.js';
 import { CONTESTS, bestScore, densify, thin } from './score.js';
+import * as windView from './wind.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -95,7 +96,105 @@ const overlays = {
   thermals: { name: 'KK7 Thermik', layer: kk7('thermals_all_all', 12, 0.65) },
   skyways: { name: 'KK7 Skyways', layer: kk7('skyways_all_all', 13, 0.45) },
   sites: { name: 'Start- und Landeplätze', layer: L.layerGroup([], { attribution: 'Plätze: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }) },
+  wind: { name: 'Windstationen', layer: L.layerGroup([], { attribution: 'Wind: <a href="https://winds.mobi" target="_blank" rel="noopener">winds.mobi</a>' }) },
 };
+
+// Windstationen live von winds.mobi: nur ohne Werbung und Einnahmen, möglichst wenige Abrufe
+const WIND_API = 'https://winds.mobi/api/2.3/stations/';
+const WIND_KEYS = ['pv-name', 'name', 'alt', 'loc', 'url', 'last._id', 'last.w-dir', 'last.w-avg', 'last.w-max', 'last.temp'].map((k) => `&keys=${k}`).join('');
+const WIND_FRESH = 120000; // so lange gilt ein Abruf
+const WIND_OLD = 1800, WIND_GONE = 7200; // Sekunden: grau, ausgeblendet
+let wind = { at: 0, box: null, list: [], failed: false };
+let windBusy = false;
+let windTimer = 0;
+async function windGet(path) {
+  const res = await fetch(WIND_API + path, { headers: { 'Winds-Mobi-Client': 'gleitflug-web (+https://vamuto.github.io/gleitflug/)' }, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+}
+const windAge = (t) => Math.max(0, Date.now() / 1000 - t);
+function setWind() {
+  placeWind();
+  clearTimeout(windTimer);
+  if (state.over.wind && map.getZoom() >= 8) windTimer = setTimeout(loadWind, 400);
+}
+async function loadWind() {
+  const view = map.getBounds();
+  const covered = wind.box?.contains(view);
+  if (windBusy || document.hidden || (covered && Date.now() - wind.at < (wind.failed ? 30000 : WIND_FRESH))) return;
+  windBusy = true;
+  const box = view.pad(0.4);
+  try {
+    const list = await windGet(`?within-pt1-lat=${box.getNorth().toFixed(3)}&within-pt1-lon=${box.getEast().toFixed(3)}&within-pt2-lat=${box.getSouth().toFixed(3)}&within-pt2-lon=${box.getWest().toFixed(3)}&is-highest-duplicates-rating=true&limit=500${WIND_KEYS}`);
+    wind = { at: Date.now(), box, failed: false, list: list.filter((s) => s.loc && s.last && Number.isFinite(s.last['w-avg'])).sort((a, b) => b.alt - a.alt) };
+  } catch { wind = { ...wind, at: Date.now(), box: wind.box ?? box, failed: true }; }
+  windBusy = false;
+  placeWind();
+  if (!wind.failed && !wind.box.contains(map.getBounds())) setWind(); // Karte wurde inzwischen verschoben
+}
+const windSvg = (last, size) => `<svg viewBox="-13 -13 26 26" width="${size}" height="${size}" aria-hidden="true">${windView.arrow({ dir: last['w-dir'] ?? undefined, avg: last['w-avg'], max: last['w-max'] ?? undefined })}</svg>`;
+const windPair = (last) => `${Math.round(last['w-avg'])} | ${Number.isFinite(last['w-max']) ? Math.round(last['w-max']) : '–'}`;
+function placeWind() {
+  const layer = overlays.wind.layer;
+  layer.clearLayers();
+  if (!state.over.wind || map.getZoom() < 8) return;
+  const box = map.getBounds().pad(0.1);
+  const used = [], labels = [];
+  for (const s of wind.list) {
+    const at = [s.loc.coordinates[1], s.loc.coordinates[0]];
+    const age = windAge(s.last._id);
+    if (age > WIND_GONE || !box.contains(at)) continue;
+    const p = map.latLngToContainerPoint(at);
+    // Dicht beieinander: die höhere Station zeigen, die anderen erscheinen beim Heranzoomen
+    if (used.some((q) => Math.hypot(q.x - p.x, q.y - p.y) < 20)) continue;
+    used.push(p);
+    const named = map.getZoom() >= 9 && !labels.some((q) => Math.abs(q.x - p.x) < 56 && Math.abs(q.y - p.y) < 15);
+    if (named) labels.push(p);
+    const icon = L.divIcon({ html: windSvg(s.last, 34) + (named ? `<span>${windPair(s.last)}</span>` : ''), className: `wind${age > WIND_OLD ? ' old' : ''}`, iconSize: [34, 34] });
+    L.marker(at, { icon, zIndexOffset: -1500, alt: `Wind ${s.name}: ${windPair(s.last)} km/h` }).on('click', () => openWind(s)).addTo(layer);
+  }
+}
+const windClock = (t) => new Date(t * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+let windOpen = '';
+async function openWind(s) {
+  windOpen = s._id;
+  const show = (last) => {
+    const age = Math.round(windAge(last._id) / 60);
+    $('w-now').className = age * 60 > WIND_OLD ? 'old' : '';
+    $('w-arrow').innerHTML = windSvg(last, 54);
+    $('w-dir').textContent = Number.isFinite(last['w-dir']) ? `${Math.round(last['w-dir'])}° ${windView.compass(last['w-dir'])}` : '–';
+    for (const [id, v, gust] of [['w-avg', last['w-avg'], false], ['w-max', last['w-max'], true]]) {
+      $(id).textContent = Number.isFinite(v) ? Math.round(v) : '–';
+      $(id).dataset.level = Number.isFinite(v) ? windView.level(v, gust) : 'calm';
+    }
+    $('w-temp').textContent = Number.isFinite(last.temp) ? `${num(last.temp, 0)}°` : '–';
+    $('w-age').textContent = age < 100 ? age : windClock(last._id);
+    $('w-ageunit').textContent = age < 100 ? 'Min' : 'Uhr';
+  };
+  $('w-name').textContent = `${s.name}${Number.isFinite(s.alt) ? ` (${s.alt} m)` : ''}`;
+  show(s.last);
+  const url = s.url?.de || s.url?.default || '';
+  const link = $('w-source');
+  link.textContent = s['pv-name'];
+  /^https?:\/\//.test(url) ? link.setAttribute('href', url) : link.removeAttribute('href');
+  $('w-plot').replaceChildren();
+  $('w-scale').replaceChildren();
+  $('w-state').textContent = 'Verlauf wird geladen …';
+  if (!$('wind').open) $('wind').showModal();
+  $('wind').scrollTop = 0;
+  try {
+    const list = await windGet(`${encodeURIComponent(s._id)}/historic/?duration=43200&keys=w-dir&keys=w-avg&keys=w-max&keys=temp`);
+    if (windOpen !== s._id) return;
+    const cols = windView.columns(list);
+    if (!cols.length) { $('w-state').textContent = 'Kein Verlauf vorhanden.'; return; }
+    if (list[0]._id >= s.last._id && Number.isFinite(list[0]['w-avg'])) show(list[0]);
+    const { plot, scale } = windView.chart(cols, windClock);
+    $('w-plot').innerHTML = plot;
+    $('w-scale').innerHTML = scale;
+    $('w-state').textContent = '';
+    $('w-plot').scrollLeft = $('w-plot').scrollWidth;
+  } catch { if (windOpen === s._id) $('w-state').textContent = 'Verlauf nicht geladen. Bitte Internetverbindung prüfen.'; }
+}
 
 // Start- und Landeplätze aus OpenStreetMap, liegen der App bei (tools/build-sites.mjs)
 let sites = null;
@@ -159,6 +258,7 @@ function setOverlays() {
   for (const [id, { layer }] of Object.entries(overlays)) state.over[id] ? layer.addTo(map) : layer.remove();
   if (state.over.sites) loadSites();
   placeSites();
+  setWind();
 }
 
 // Fehlt eine Kachel (kein Netz, oder OpenTopoMap bricht die HTTP/2-Übertragung ab), den Ausschnitt aus einer gröberen Stufe vergrößern
@@ -351,7 +451,7 @@ function placeAddMarks() {
     m.getElement().setAttribute('aria-label', `Punkt zwischen ${nameOf(k)} und ${nameOf(k + 1)} einfügen`);
   });
 }
-map.on('moveend resize', () => { placeAddMarks(); placeLabels(); placeSites(); });
+map.on('moveend resize', () => { placeAddMarks(); placeLabels(); placeSites(); setWind(); });
 
 function buildList() {
   $('list').replaceChildren(...state.route.map((p, i) => {
@@ -832,6 +932,7 @@ async function keepAwake(on) {
     else if (!on && lock) await lock.release();
   } catch { /* nicht unterstützt: Anleitung empfiehlt, die automatische Sperre abzuschalten */ }
 }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setWind(); });
 document.addEventListener('visibilitychange', () => { if (!state.flight) return; document.hidden ? saveTrack() : keepAwake(true); });
 
 // ---------- Bedienung ----------
@@ -1007,7 +1108,7 @@ function showOverlays() {
     b.setAttribute('aria-pressed', Boolean(state.over[id]));
     b.innerHTML = '<b></b><small></small>';
     b.firstChild.textContent = name;
-    b.lastChild.textContent = id === 'thermals' ? `Wahrscheinliche Thermik: ${thermalName(thermalNow())}` : id === 'sites' ? '▲ Start, ▼ Landung, hell: nur eingeschränkt' : 'Häufig geflogene Strecken';
+    b.lastChild.textContent = id === 'thermals' ? `Wahrscheinliche Thermik: ${thermalName(thermalNow())}` : id === 'sites' ? '▲ Start, ▼ Landung, hell: nur eingeschränkt' : id === 'wind' ? (state.over.wind && wind.failed ? 'Gerade keine Verbindung zu winds.mobi' : 'Live: Wind | Böen in km/h') : 'Häufig geflogene Strecken';
     b.onclick = () => { state.over = { ...state.over, [id]: !state.over[id] }; save(); setOverlays(); showOverlays(); };
     return b;
   }));

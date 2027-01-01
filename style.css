@@ -166,3 +166,16 @@ body[data-mode=plan] #list .up{margin-right:-2px}
 [data-sites=name] .site span{display:block}
 [data-sites=dot] .site{pointer-events:none}[data-sites=dot] .site svg{width:12px;height:12px;border-width:1px}[data-sites=dot] .site path{display:none}
 #sitebox{display:grid;gap:10px}#sitebox h2,#sitebox p{margin:0}#sitebox small{color:var(--muted);font-size:14px}#sitebox .warn{color:var(--bad);font-weight:600}#sitebox a{min-height:36px;align-content:center;justify-self:start}
+.wind svg{display:block;overflow:visible;filter:drop-shadow(0 0 1px #fff)}
+.wind span{position:absolute;top:30px;left:50%;transform:translateX(-50%);white-space:nowrap;font:700 13px/1 -apple-system,system-ui,sans-serif;color:#000;text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 3px #fff,0 0 4px #fff}
+.wind.old svg,.old #w-arrow{opacity:.45}.wind.old span{color:#666;font-style:italic}
+#wind form{grid-template-columns:minmax(0,1fr)}#wind h2{font-size:18px}#wind .w-close{flex:none;font-size:18px}
+#w-now{display:grid;grid-template-columns:1.2fr 1fr 1fr 1fr 1fr;text-align:center;align-items:end;gap:6px}
+#w-now>div{display:grid;justify-items:center;gap:3px}#w-now small{font-size:12px;color:var(--muted);white-space:nowrap}
+#w-now b{display:grid;place-items:center;width:54px;height:54px;border-radius:11px;font-size:25px;box-shadow:inset 0 0 0 1px #0002}
+#w-now strong{display:grid;align-items:center;height:54px;font-size:22px}#w-arrow{height:54px}
+[data-level=calm]{background:#fff;color:#111}[data-level=green]{background:#5fe05a;color:#111}[data-level=yellow]{background:#ffe63b;color:#111}[data-level=orange]{background:#f57c28;color:#111}[data-level=red]{background:#bd2419;color:#fff}[data-level=black]{background:#111;color:#fff}
+#w-now.old #w-age{color:var(--bad)}
+#w-chart{display:flex;margin:0 -18px 0 -18px}#w-plot{flex:1;min-width:0;overflow-x:auto;-webkit-overflow-scrolling:touch}#w-scale{flex:none}
+#w-chart svg{display:block;font:12px -apple-system,system-ui,sans-serif;fill:#111}#w-chart .cell{font-weight:700;font-size:13px}
+#w-state:empty{display:none}

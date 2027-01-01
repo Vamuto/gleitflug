@@ -188,7 +188,6 @@ function buildMarks() {
 // ---------- Zwischenpunkte: „+“ auf jedem Abschnitt, antippen oder an die gewünschte Stelle ziehen ----------
 const addIcon = divIcon('<div class="insert"><i>+</i></div>', '', [44, 44]);
 const preview = line({ color: '#b3127f', weight: 4, dashArray: '6 8' });
-const stems = L.layerGroup().addTo(map); // verbindet ein verschobenes „+“ mit seinem Abschnitt
 let addMarks = [];
 let inserting = false;
 
@@ -204,25 +203,26 @@ function buildAddMarks() {
   addMarks.forEach((m) => m.remove());
   inserting = false;
   preview.setLatLngs([]);
-  stems.clearLayers();
   addMarks = mode !== 'plan' ? [] : state.route.slice(1).map((q, k) => {
     const p = state.route[k];
     const m = L.marker(p, { draggable: true, icon: addIcon, zIndexOffset: -500 });
-    m.on('click', () => insertPoint(k + 1, m.onLine));
-    m.on('dragstart', () => { inserting = true; stems.clearLayers(); });
+    m.on('click', () => insertPoint(k + 1, m.getLatLng()));
+    m.on('dragstart', () => { inserting = true; });
     m.on('drag', () => preview.setLatLngs([p, m.getLatLng(), q]));
     m.on('dragend', () => insertPoint(k + 1, m.getLatLng()));
     return m;
   });
 }
 
-// Höhenschilder rechts, links, über oder unter den Punkt: dorthin, wo am wenigsten verdeckt wird
+// Höhenschilder rund um den Punkt: dorthin, wo am wenigsten verdeckt wird
 function placeLabels() {
   const shared = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
   const size = map.getSize();
   const btns = $('mapbtns');
   const at = state.route.map((p) => map.latLngToContainerPoint(p));
   const busy = at.map(({ x, y }) => [x - 15, y - 15, x + 15, y + 15]);
+  for (const m of addMarks) if (map.hasLayer(m)) { const { x, y } = map.latLngToContainerPoint(m.getLatLng()); busy.push([x - 14, y - 14, x + 14, y + 14]); }
+  const dots = busy.length; // Punkte und „+“ zu verdecken wiegt schwerer als Schilder
   busy.push([btns.offsetLeft, btns.offsetTop, btns.offsetLeft + btns.offsetWidth, btns.offsetTop + btns.offsetHeight]);
   const labels = wpMarks.map((m) => m.getElement()?.querySelector('.wp span'));
   const sizes = labels.map((el) => el && [el.offsetWidth, el.offsetHeight]);
@@ -230,9 +230,9 @@ function placeLabels() {
     if (!el) return;
     const [w, h] = sizes[i];
     let best = null;
-    for (const [dx, dy] of [[18, -h / 2], [-18 - w, -h / 2], [-w / 2, -19 - h], [-w / 2, 19]]) {
+    for (const [dx, dy] of [[18, -h / 2], [-18 - w, -h / 2], [-w / 2, -19 - h], [-w / 2, 19], [12, -12 - h], [12, 12], [-12 - w, -12 - h], [-12 - w, 12]]) {
       const box = [at[i].x + dx, at[i].y + dy, at[i].x + dx + w, at[i].y + dy + h];
-      const cost = busy.reduce((sum, b) => sum + shared(box, b), 0) + w * h - shared(box, [0, 0, size.x, size.y]);
+      const cost = busy.reduce((sum, b, n) => sum + shared(box, b) * (n < dots ? 5 : 1), 0) + w * h - shared(box, [0, 0, size.x, size.y]);
       if (!best || cost < best.cost - 1) best = { cost, dx, dy, box };
     }
     el.style.left = `${best.dx}px`;
@@ -241,48 +241,44 @@ function placeLabels() {
   });
 }
 
-// In die Mitte des sichtbaren Abschnitts; sind dort Schilder oder Punkte im Weg, verschoben oder neben die Linie
+// In die Mitte des sichtbaren Abschnitts, mit Abstand zu Punkten und Knöpfen. Die Schilder weichen danach aus.
+// Auf sehr kurzen Abschnitten ist kein Platz: dafür gibt es das „+“ in der Liste.
 function placeAddMarks() {
   if (inserting || !addMarks.length) return;
   const at = state.route.map((p) => map.latLngToContainerPoint(p));
-  const boxes = wpMarks.flatMap((m, i) => [...(m.getElement()?.querySelectorAll('.wp i, .wp span') ?? [])].map((el) => {
-    const min = at[i].add([el.offsetLeft, el.offsetTop]);
-    return L.bounds(min, min.add([el.offsetWidth, el.offsetHeight]));
-  }));
-  const view = L.bounds([26, 26], map.getSize().subtract([26, 26]));
+  const view = L.bounds([16, 16], map.getSize().subtract([16, 16]));
   const btns = $('mapbtns');
-  boxes.push(L.bounds([btns.offsetLeft, btns.offsetTop], [btns.offsetLeft + btns.offsetWidth, btns.offsetTop + btns.offsetHeight]));
-  stems.clearLayers();
+  const keys = L.bounds([btns.offsetLeft - 14, btns.offsetTop - 14], [btns.offsetLeft + btns.offsetWidth + 14, btns.offsetTop + btns.offsetHeight + 14]);
   const taken = [];
   addMarks.forEach((m, k) => {
     const seen = L.LineUtil.clipSegment(at[k], at[k + 1], view);
-    const fits = seen && at[k].distanceTo(at[k + 1]) >= 44;
-    if (!fits) { m.remove(); return; }
-    const dir = seen[1].subtract(seen[0]);
-    const side = L.point(-dir.y, dir.x).divideBy(dir.distanceTo([0, 0]) || 1);
-    const spots = [0, 30, -30, 42, -42].flatMap((off) => [0.5, 0.58, 0.42, 0.66, 0.34, 0.74, 0.26, 0.82].map((t) => {
-      const on = seen[0].add(dir.multiplyBy(t));
-      return { on, at: on.add(side.multiplyBy(off)) };
-    }));
-    const spot = spots.find((s) => view.contains(s.at) && !at.some((w) => w.distanceTo(s.at) < 36) && !taken.some((w) => w.distanceTo(s.at) < 40)
-      && !boxes.some((b) => b.overlaps(L.bounds(s.at.subtract([14, 14]), s.at.add([14, 14])))));
+    const spot = seen && [0.5, 0.58, 0.42, 0.66, 0.34, 0.74, 0.26].map((t) => seen[0].add(seen[1].subtract(seen[0]).multiplyBy(t)))
+      .find((s) => !keys.contains(s) && !at.some((w) => w.distanceTo(s) < 22) && !taken.some((w) => w.distanceTo(s) < 28));
     if (!spot) { m.remove(); return; }
-    taken.push(spot.at);
-    m.onLine = map.containerPointToLatLng(spot.on);
-    m.setLatLng(map.containerPointToLatLng(spot.at)).addTo(map);
-    if (spot.at.distanceTo(spot.on) > 1) L.polyline([m.onLine, m.getLatLng()], { color: '#b3127f', weight: 2, interactive: false }).addTo(stems);
+    taken.push(spot);
+    m.setLatLng(map.containerPointToLatLng(spot)).addTo(map);
     m.getElement().setAttribute('aria-label', `Punkt zwischen ${nameOf(k)} und ${nameOf(k + 1)} einfügen`);
   });
 }
-map.on('moveend resize', () => { placeLabels(); placeAddMarks(); });
+map.on('moveend resize', () => { placeAddMarks(); placeLabels(); });
 
 function buildList() {
   $('list').replaceChildren(...state.route.map((p, i) => {
     const li = document.createElement('li');
     li.innerHTML = `<span class="num">${i || 'S'}</span><div class="who"><input aria-label="Name" enterkeyhint="done"><small></small></div>
-      <div class="arr"><b></b><small class="st"></small></div>
+      <div class="arr"><span class="what">${i ? 'Ankunft' : 'Start'}</span><b></b><small class="st"></small></div>
       <button class="up" aria-label="Nach oben" ${i ? '' : 'disabled'}>↑</button><button class="del" aria-label="Löschen">✕</button>`;
-    if (i < state.route.length - 1) li.append(p.climbTo ? climbRow(p) : addRow(p));
+    li.classList.toggle('climbs', Boolean(p.climbTo && i < state.route.length - 1));
+    if (i < state.route.length - 1) {
+      li.append(p.climbTo ? climbRow(p) : addRow(p));
+      const q = state.route[i + 1];
+      const ins = document.createElement('button');
+      ins.className = 'ins';
+      ins.innerHTML = '<i>+</i>';
+      ins.setAttribute('aria-label', `Punkt zwischen ${nameOf(i)} und ${nameOf(i + 1)} einfügen`);
+      ins.onclick = () => insertPoint(i + 1, { lat: (p.lat + q.lat) / 2, lng: (p.lng + q.lng) / 2 });
+      li.append(ins);
+    }
     const inp = li.querySelector('input');
     inp.value = p.name;
     inp.placeholder = nameOf(i);
@@ -332,8 +328,8 @@ function addRow(p) {
 
 // Wegpunkt mit Aufdrehen: Abflughöhe ändern oder Aufdrehen entfernen
 function climbRow(p) {
-  const row = rowWith(`<label>${OUT} Abflug <input type="number" inputmode="numeric" enterkeyhint="done" min="0" max="9000" aria-label="Abflughöhe in Meter über Meer"> m</label>
-    <b class="dep">${OUT} <span></span></b><span class="gain"></span><button aria-label="Aufdrehen entfernen">✕</button><small></small>`);
+  const row = rowWith(`<label><span class="what">Abflug</span> ${OUT} <input type="number" inputmode="numeric" enterkeyhint="done" min="0" max="9000" aria-label="Abflughöhe in Meter über Meer"> m</label>
+    <div class="dep"><span class="what">Abflug</span> ${OUT}<b></b></div><span class="gain"></span><button aria-label="Aufdrehen entfernen">✕</button><small></small>`);
   const inp = row.querySelector('input');
   inp.value = p.climbTo;
   inp.oninput = () => { const v = parseFloat(inp.value); if (v > 0) { p.climbTo = v; delete p.auto; save(); update(); } }; // ab jetzt von Hand gesetzt
@@ -436,7 +432,7 @@ function render() {
     if (row) {
       row.textContent = climbing ? `↻ +${metres(out.gain)}` : '';
       li.querySelector('.dep').hidden = !climbing;
-      li.querySelector('.dep span').textContent = climbing ? metres(out.start) : '';
+      li.querySelector('.dep b').textContent = climbing ? metres(out.start) : '';
       const info = li.querySelector('.climb small');
       const q = route[i + 1];
       const short = out && q && ['low', 'below', 'blocked'].includes(out.status);
@@ -447,15 +443,15 @@ function render() {
     }
     wpMarks[i].setLatLng(p);
     const known = !passed && alt !== null && alt !== undefined;
-    const label = climbing ? `<span class="two">${known ? `<em>${i ? IN : ''}${metres(alt)} ${icon}</em>` : ''}<em class="out">${OUT}${metres(out.start)}</em></span>`
+    const label = climbing ? `<span class="two"><em class="out">${OUT}${metres(out.start)}</em>${known ? `<em>${i ? IN : ''}${metres(alt)} ${icon}</em>` : ''}</span>`
       : known ? `<span>${icon} ${metres(alt)}</span>` : '';
     const html = `<div class="wp${passed ? ' passed' : ''}"><i>${i || 'S'}</i>${label}</div>`;
     if (wpMarks[i].lastHtml !== html) { wpMarks[i].lastHtml = html; wpMarks[i].setIcon(divIcon(html)); }
     wpMarks[i].getElement()?.setAttribute('aria-label', nameOf(i));
   });
 
-  placeLabels();
   placeAddMarks();
+  placeLabels();
 
   // Routenlinie: ab der Geländeberührung rot gestrichelt
   const active = flying ? live : plan;

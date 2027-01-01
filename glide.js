@@ -37,7 +37,7 @@ export const THERMAL_RANGE = 500;
  * samples: Profilpunkte {d, alt, ground, lost}, lost = hinter einem Hindernis
  * arrivals: je Punkt {d, leg, start, gain, alt, need, ground, agl, status}
  *   start Höhe am Beginn des Abschnitts (nach dem Aufdrehen), gain erkreister Gewinn, alt Ankunftshöhe
- *   need nötige Starthöhe des Abschnitts bis zum nächsten Aufdrehen bzw. Ziel (null: unbekannt)
+ *   need nötige Starthöhe des Abschnitts bis zum nächsten Wegpunkt, über einen Thermikpunkt hinweg (null: unbekannt)
  * status: ok | low (unter Sicherheitshöhe) | below (unter Grund) | blocked (Gelände vorher im Weg) | unknown
  * gaps: nicht fliegbare Stücke {from, to, lat, lng, ground}, beginnend an der Geländeberührung
  */
@@ -91,8 +91,7 @@ export function glidePath({ origin, points, ratio, safety, ground, launch = true
   }
   if (hit) gaps.push({ ...hit, to: d });
   arrivals.forEach((a, k) => {
-    let stop = k;
-    while (stop < points.length - 1 && !points[stop + 1].climbTo) stop++;
+    const stop = points[k].climbTo && points[k + 1] && !points[k + 1].climbTo ? k + 1 : k;
     const begin = a.d - a.leg;
     const ahead = samples.filter((s) => s.d >= begin && s.d <= arrivals[stop].d);
     if (ahead.some((s) => s.ground === null)) return;
@@ -105,7 +104,7 @@ export function glidePath({ origin, points, ratio, safety, ground, launch = true
 }
 
 /** Höhe, die bei from nötig ist, um über points überall safety Meter Luft zu haben; null bei fehlenden Geländedaten. */
-function required(from, points, { ratio, safety, ground, skip = 0, step = 100 }) {
+export function required(from, points, { ratio, safety, ground, skip = 0, step = 100 }) {
   let need = -Infinity;
   let d = 0;
   let prev = from;
@@ -126,13 +125,13 @@ function required(from, points, { ratio, safety, ground, skip = 0, step = 100 })
 
 /**
  * Setzt Thermikpunkte dort, wo die Höhe bis zum nächsten Wegpunkt nicht reicht, jeweils mit der kleinsten
- * nötigen Höhe (auf 10 m aufgerundet). Frühere berechnete Punkte (auto) werden ersetzt, von Hand gesetzte
- * bleiben und werden nur angehoben, wenn sie zu niedrig sind.
+ * nötigen Höhe (auf 10 m aufgerundet), nie für spätere Wegpunkte mit. Vorhandene Thermikpunkte werden ersetzt;
+ * benannte oder weiter entfernte bleiben an ihrem Ort, nur ihre Höhe wird neu berechnet.
  * offset(p): Abstand (m) des neuen Punkts vom Wegpunkt, in Flugrichtung.
  * Liefert {route, count, gain} oder null, solange Geländedaten fehlen.
  */
 export function planClimbs({ route, startAlt, ratio, safety, ground, offset = () => 200 }) {
-  const pts = route.filter((p) => !p.auto);
+  const pts = route.filter((p, i) => !(p.auto || (i && p.climbTo && !p.name && distance(route[i - 1], p) <= THERMAL_RANGE)));
   const opt = { ratio, safety, ground };
   const up = (v) => Math.ceil(v / 10) * 10;
   const out = [pts[0]];
@@ -148,7 +147,7 @@ export function planClimbs({ route, startAlt, ratio, safety, ground, offset = ()
       const after = pts[i + 1] && !pts[i + 1].climbTo ? [pts[i + 1]] : [];
       const need = required(p, [q, ...after], opt);
       if (need === null) return null;
-      const climbTo = Math.max(q.climbTo, Math.max(alt, q.climbTo) < need ? up(need) : 0);
+      const climbTo = up(need);
       climb(climbTo);
       out.push({ ...q, climbTo });
     } else {

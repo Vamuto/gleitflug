@@ -1,4 +1,4 @@
-import { distance, bearing, ratioToAngle, angleToRatio, glidePath, along, altitudeAt, measured, section, planClimbs, THERMAL_RANGE } from './glide.js';
+import { distance, bearing, ratioToAngle, angleToRatio, glidePath, required, along, altitudeAt, measured, section, planClimbs, THERMAL_RANGE } from './glide.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -306,10 +306,12 @@ function addRow(p) {
   row.firstChild.onclick = () => {
     const a = plan?.arrivals[state.route.indexOf(p) - 1];
     if (!a) return;
-    const need = plan.arrivals[state.route.indexOf(p)]?.need ?? 0;
+    // Nur bis zum nächsten Wegpunkt, mit Sicherheitshöhe
+    const q = state.route[state.route.indexOf(p) + 1];
+    const need = (q && required(p, [beside(p, 0, thermalGap(p)), q], { ratio: state.ratio, safety: state.safety, ground })) ?? 0;
     row.innerHTML = `<label>↻ Aufdrehen auf ${HEIGHT_INPUT} m ü. M.</label><button aria-label="Abbrechen">✕</button><small>Return oder „Fertig“ setzt den Punkt</small>`;
     const inp = row.querySelector('input');
-    // Vorschlag: was bis zum nächsten Aufdrehen oder Ziel nötig ist, sonst 300 m Gewinn
+    // Vorschlag: was nötig ist, sonst 300 m Gewinn
     inp.value = Math.ceil(Math.max(need > a.alt ? need : a.alt + 300, 50) / 50) * 50;
     let done = false;
     const finish = (climbTo) => {
@@ -439,7 +441,7 @@ function render() {
       const before = (flying ? live?.arrivals[i - next - 1] : plan?.arrivals[i - 2])?.status;
       const lost = before === 'blocked' || before === 'below';
       const short = Boolean(a && need !== null && a.start < need);
-      const needed = need !== null ? `, nötig sind ${metres(need)}` : '';
+      const needed = need !== null && (short || !p.auto) ? `, nötig sind ${metres(need)}` : '';
       // Im Flug ohne Aufdrehen davor zählt schon die echte Höhe
       info.textContent = !a || (flying && i === next) ? '' : lost ? `✕ ${nameOf(i - 1)} davor ist nicht erreichbar`
         : gain > 0 ? `${short ? '!' : '✓'} +${metres(gain)}, dann −${metres(a.start - a.alt)} bis hier${needed}`

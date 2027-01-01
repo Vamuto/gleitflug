@@ -128,11 +128,23 @@ test('Aufdrehen berechnen: Grat dazwischen mit Sicherheitshöhe, Wiederholung ä
   // Ohne Grat verschwindet der berechnete Überschuss wieder
   assert.ok(auto(r.route, 1500).route[2].climbTo < 1620);
 });
-test('Aufdrehen berechnen: von Hand gesetzte Höhe bleibt, zu niedrige wird angehoben', () => {
-  const route = (c) => [A, north(4), top(4.2, c), north(12)];
-  assert.equal(auto(route(2000), 1500).route[2].climbTo, 2000);
-  near(auto(route(1100), 1500).route[2].climbTo, 1605, 6);
-  assert.equal(auto(route(2000), 1500).route.length, 4);
+test('Aufdrehen berechnen: jede Höhe reicht nur bis zum nächsten Wegpunkt, auch bei vorhandenen Thermikpunkten', () => {
+  const want = [1605, 1605, 1605];
+  for (const t of [[], [top(4.2, 4000)], [top(4.2, 700)]]) {
+    const r = auto([A, north(4), ...t, north(12), north(20), north(28)], 1500);
+    const climbs = r.route.filter((p) => p.climbTo).map((p) => p.climbTo);
+    assert.equal(climbs.length, 3);
+    climbs.forEach((c, i) => near(c, want[i], 6));
+    for (const k of [3, 5, 7]) near(check(r, 1500)[k - 1].agl, 100, 11);
+  }
+  // Benannter Thermikpunkt bleibt, seine Höhe wird neu berechnet
+  const named = auto([A, north(4), { ...top(4.2, 4000), name: 'Hausbart' }, north(12)], 1500);
+  assert.equal(named.route[2].name, 'Hausbart');
+  near(named.route[2].climbTo, 1605, 6);
+});
+test('Nötige Höhe gilt nur bis zum nächsten Wegpunkt', () => {
+  const r = fly(1500, [north(4), top(4.2, 1500), north(8.2), north(20)]);
+  near(r.arrivals[1].need, 600 + 4200 / 8, 1);
 });
 test('Aufdrehen berechnen: schon am Start, wenn es bis zum ersten Punkt nicht reicht', () => {
   const r = auto([A, north(8)], 1000);

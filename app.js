@@ -94,7 +94,60 @@ const thermalName = ([season, time]) => `${SEASONS[season]}, ${DAYTIMES[time]}`;
 const overlays = {
   thermals: { name: 'KK7 Thermik', layer: kk7('thermals_all_all', 12, 0.65) },
   skyways: { name: 'KK7 Skyways', layer: kk7('skyways_all_all', 13, 0.45) },
+  sites: { name: 'Start- und Landeplätze', layer: L.layerGroup([], { attribution: 'Plätze: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>' }) },
 };
+
+// Start- und Landeplätze aus OpenStreetMap, liegen der App bei (tools/build-sites.mjs)
+let sites = null;
+let sitesLoading = false;
+const siteMarks = new Map();
+async function loadSites() {
+  if (sites || sitesLoading) return;
+  sitesLoading = true;
+  try { sites = (await (await fetch('sites.json')).json()).sites; } catch { /* nächster Versuch mit setOverlays */ }
+  sitesLoading = false;
+  placeSites();
+}
+const siteSvg = (type) => `<svg viewBox="0 0 24 24" aria-hidden="true">${type.includes('T') ? `<path d="M12 ${type === 'TL' ? '3l6 8' : '6l7 11'}H${type === 'TL' ? 6 : 5}z"/>` : ''}${type.includes('L') ? `<path d="M12 ${type === 'TL' ? '21l6-8' : '18l7-11'}H${type === 'TL' ? 6 : 5}z"/>` : ''}</svg>`;
+function placeSites() {
+  const zoom = map.getZoom();
+  const show = state.over.sites && sites && zoom >= 8;
+  const box = show && map.getBounds().pad(0.15);
+  map.getContainer().dataset.sites = zoom < 10 ? 'dot' : zoom < 13 ? 'icon' : 'name';
+  const wanted = new Set(show ? sites.filter((s) => box.contains([s[0], s[1]])) : []);
+  for (const [s, m] of siteMarks) if (!wanted.has(s)) { m.remove(); overlays.sites.layer.removeLayer(m); siteMarks.delete(s); }
+  for (const s of wanted) {
+    if (siteMarks.has(s)) continue;
+    const [lat, lng, type, name, , flags] = s;
+    const label = document.createElement('div');
+    label.innerHTML = `${siteSvg(type)}<span></span>`;
+    label.lastChild.textContent = name;
+    const m = L.marker([lat, lng], { icon: L.divIcon({ html: label, className: `site ${type}${/[ip]/.test(flags) ? ' limited' : ''}`, iconSize: [30, 30] }), zIndexOffset: -2000, alt: name || (type === 'L' ? 'Landeplatz' : 'Startplatz') });
+    m.on('click', () => openSite(s));
+    siteMarks.set(s, m);
+    overlays.sites.layer.addLayer(m);
+  }
+}
+function openSite([lat, lng, type, name, dirs, flags, web]) {
+  const box = $('sitebox');
+  box.replaceChildren();
+  const add = (tag, text) => { const el = document.createElement(tag); el.textContent = text; box.append(el); return el; };
+  const kind = type === 'TL' ? 'Start- und Landeplatz' : type === 'L' ? (flags.includes('t') ? 'Toplandeplatz' : 'Landeplatz') : flags.includes('u') ? 'Übungshang' : flags.includes('w') ? 'Windenstartplatz' : 'Startplatz';
+  add('h2', name || kind);
+  add('p', [name && kind, dirs && `Startrichtung ${dirs.replaceAll('E', 'O').split(' ').join(', ')}`].filter(Boolean).join(', '));
+  if (flags.includes('i')) add('p', 'Nicht als offizieller Platz eingetragen').className = 'warn';
+  if (flags.includes('p')) add('p', 'Nur mit Erlaubnis').className = 'warn';
+  add('small', 'Ohne Gewähr. Regeln und Sperrzeiten beim Geländehalter prüfen.');
+  if (web) Object.assign(add('a', 'Website'), { href: web, target: '_blank', rel: 'noopener' });
+  if (mode === 'plan') {
+    const b = add('button', state.route.length ? 'Als Wegpunkt anhängen' : 'Als Startpunkt setzen');
+    b.type = 'button';
+    b.className = 'primary wide';
+    b.onclick = () => { $('site').close(); state.route.push({ lat, lng, name: name || kind }); routeChanged(); };
+  }
+  for (const p of box.querySelectorAll('p')) if (!p.textContent) p.remove();
+  $('site').showModal();
+}
 let thermalKey = '';
 function setOverlays() {
   const key = thermalNow().join('_');
@@ -104,6 +157,8 @@ function setOverlays() {
     overlays.thermals.layer.setUrl(`https://thermal.kk7.ch/tiles/thermals_${key}/{z}/{x}/{y}.png?src=${location.hostname}`);
   }
   for (const [id, { layer }] of Object.entries(overlays)) state.over[id] ? layer.addTo(map) : layer.remove();
+  if (state.over.sites) loadSites();
+  placeSites();
 }
 
 // Fehlt eine Kachel (kein Netz, oder OpenTopoMap bricht die HTTP/2-Übertragung ab), den Ausschnitt aus einer gröberen Stufe vergrößern
@@ -296,7 +351,7 @@ function placeAddMarks() {
     m.getElement().setAttribute('aria-label', `Punkt zwischen ${nameOf(k)} und ${nameOf(k + 1)} einfügen`);
   });
 }
-map.on('moveend resize', () => { placeAddMarks(); placeLabels(); });
+map.on('moveend resize', () => { placeAddMarks(); placeLabels(); placeSites(); });
 
 function buildList() {
   $('list').replaceChildren(...state.route.map((p, i) => {
@@ -952,7 +1007,7 @@ function showOverlays() {
     b.setAttribute('aria-pressed', Boolean(state.over[id]));
     b.innerHTML = '<b></b><small></small>';
     b.firstChild.textContent = name;
-    b.lastChild.textContent = id === 'thermals' ? `Wahrscheinliche Thermik: ${thermalName(thermalNow())}` : 'Häufig geflogene Strecken';
+    b.lastChild.textContent = id === 'thermals' ? `Wahrscheinliche Thermik: ${thermalName(thermalNow())}` : id === 'sites' ? '▲ Start, ▼ Landung, hell: nur eingeschränkt' : 'Häufig geflogene Strecken';
     b.onclick = () => { state.over = { ...state.over, [id]: !state.over[id] }; save(); setOverlays(); showOverlays(); };
     return b;
   }));

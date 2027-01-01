@@ -153,6 +153,10 @@
       <p><a href="https://thermal.kk7.ch" target="_blank" rel="noopener">Paragliding Thermal Maps Project</a> von M. von Känel, Lizenz <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/deed.de" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a>. Nur für nichtkommerzielle Nutzung. Die Karten sind halbdurchsichtig dargestellt.</p>
     </section>
     <section>
+      <h3>Start- und Landeplätze</h3>
+      <p>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a>, Lizenz <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">ODbL 1.0</a>, Stand 1. Januar 2027, Auszug als <a href="sites.json" target="_blank">sites.json</a>. Ohne Gewähr und nicht vollständig.</p>
+    </section>
+    <section>
       <h3>Höhendaten</h3>
       <p><a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> von Mapzen, bereitgestellt über Amazon Web Services. <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Einzelheiten zu den Quellen</a></p>
       <ul lang="en">
@@ -184,6 +188,12 @@
     <div id="overlist" class="maplist"></div>
     <label id="kk7timerow">Thermik für <select id="kk7time"><option value="auto">aktuelle Uhrzeit</option><option value="04">morgens</option><option value="07">mittags</option><option value="10">abends</option><option value="all">ganzer Tag</option></select></label>
     <button class="quiet-close wide">Fertig</button>
+  </form>
+</dialog>
+<dialog id="site">
+  <form method="dialog">
+    <div id="sitebox"></div>
+    <button class="quiet-close wide">Schließen</button>
   </form>
 </dialog>
 <script src="vendor/leaflet.js"></script>

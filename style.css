@@ -159,3 +159,10 @@ body[data-mode=plan] #list .up{margin-right:-2px}
 @container (max-height:290px){#mapbtns{grid-template-columns:repeat(2,46px)}#notice{right:120px}}
 #layers h3{margin:4px 0 -4px;font-size:16px}
 #score .lab{white-space:nowrap}#score[data-type=fai] #x-type{color:var(--ok);font-weight:700}
+.site>div{width:30px;height:30px;display:grid;place-items:center;--c:var(--ok)}.site.L>div{--c:#7a4300}
+.site svg{width:24px;height:24px;border-radius:50%;background:var(--c);fill:#fff;border:2px solid #fff;box-shadow:0 1px 3px #0008}
+.site.limited svg{background:#fff;fill:var(--c);border-color:var(--c)}
+.site span{display:none;position:absolute;top:28px;left:50%;transform:translateX(-50%);white-space:nowrap;font:600 12px/1.2 -apple-system,system-ui,sans-serif;color:var(--ink);text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 4px #fff,0 0 4px #fff}
+[data-sites=name] .site span{display:block}
+[data-sites=dot] .site{pointer-events:none}[data-sites=dot] .site svg{width:12px;height:12px;border-width:1px}[data-sites=dot] .site path{display:none}
+#sitebox{display:grid;gap:10px}#sitebox h2,#sitebox p{margin:0}#sitebox small{color:var(--muted);font-size:14px}#sitebox .warn{color:var(--bad);font-weight:600}#sitebox a{min-height:36px;align-content:center;justify-self:start}

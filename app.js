@@ -1,6 +1,7 @@
 import { distance, bearing, ratioToAngle, angleToRatio, glidePath, required, along, altitudeAt, measured, section, planClimbs, mergeThermals } from './glide.js';
 import { CONTESTS, bestScore, densify, thin } from './score.js';
 import * as windView from './wind.js';
+import { clean, fileName, freeName, fromGpx, sameRoute, toGpx } from './routes.js';
 import { LINKED, windStore } from './wind-sources.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
@@ -381,6 +382,7 @@ map.on('dragstart', () => { follow = false; $('locate').classList.remove('on'); 
 // ---------- Route bearbeiten ----------
 function routeChanged() {
   if (state.route.length < 2) { autoWaiting = false; state.auto = null; }
+  if (!state.route.length) state.routeName = '';
   save();
   buildList();
   buildMarks();
@@ -751,6 +753,7 @@ function render() {
   // Planen
   const total = plan?.total ?? 0;
   const climbs = plan ? plan.arrivals.reduce((sum, a) => sum + a.gain, 0) : 0;
+  $('openroutes').textContent = route.length ? 'Route sichern oder öffnen' : 'Gesicherte Route öffnen oder importieren';
   $('planhint').textContent = route.length === 0 ? 'Tippe auf die Karte, um den Startplatz zu setzen.'
     : route.length === 1 ? 'Tippe weiter, um Wegpunkte anzuhängen. Zum Verschieben Punkt ziehen.'
       : `${route.length - 1} ${route.length === 2 ? 'Wegpunkt' : 'Wegpunkte'}${plan ? `, Höhenverlust ${metres(total / state.ratio)}` : ''}${climbs > 0 ? `, aufdrehen ${metres(climbs)}` : ''}`;
@@ -971,7 +974,7 @@ function setMode(m) {
 }
 document.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => { setMode(b.dataset.to); if (b.dataset.to === 'sim') requestAnimationFrame(() => setTimeout(() => fitRoute(), 60)); }; });
 $('fit').onclick = () => { follow = false; $('locate').classList.remove('on'); fitRoute(); };
-$('clear').onclick = () => { if (confirm('Ganze Route löschen?')) { state.route = []; state.startAlt = null; state.flight = null; state.auto = null; autoWaiting = false; keepAwake(false); simD = 0; routeChanged(); } };
+$('clear').onclick = () => { if (confirm('Ganze Route löschen?')) { state.route = []; state.startAlt = null; state.flight = null; state.auto = null; state.routeName = ''; autoWaiting = false; keepAwake(false); simD = 0; routeChanged(); } };
 $('startalt').onchange = (e) => { const v = parseFloat(e.target.value); state.startAlt = Number.isFinite(v) ? v : null; save(); update(); };
 
 const setRatio = (v) => { state.ratio = Math.min(25, Math.max(1, v)); save(); update(); };
@@ -1106,6 +1109,106 @@ bind('set-angle', (v) => { if (v < 45) setRatio(angleToRatio(v)); });
 bind('set-safety', (v) => { state.safety = Math.min(2000, v); });
 bind('set-radius', (v) => { state.radius = Math.min(5000, v); });
 $('set-contest').onchange = () => { state.contest = $('set-contest').value; save(); update(); };
+
+// ---------- Routen sichern und importieren ----------
+const ROUTES_KEY = 'gleitflug.routes.v1';
+let saved = [];
+try {
+  for (const r of JSON.parse(localStorage.getItem(ROUTES_KEY)) || []) try { saved.push(clean(r)); } catch { /* beschädigter Eintrag */ }
+} catch { /* beschädigter Speicher */ }
+const currentRoute = (name) => clean({ name, startAlt: state.startAlt, ratio: state.ratio, points: state.route });
+const isSaved = () => { const now = currentRoute(''); return saved.some((r) => sameRoute(r, now)); };
+function storeRoutes(list) {
+  try { localStorage.setItem(ROUTES_KEY, JSON.stringify(list)); } catch { routeMsg('Nicht gesichert: Der Speicher ist voll oder gesperrt. Sichere die Route als Datei.', true); return false; }
+  saved = list;
+  return true;
+}
+function routeMsg(msg, bad = false) { $('r-msg').textContent = msg; $('r-msg').className = bad ? 'bad' : ''; }
+function suggestName() {
+  if (state.routeName) return state.routeName;
+  const first = state.route[0]?.name, last = state.route.at(-1)?.name;
+  return first && last && state.route.length > 1 ? `${first} – ${last}` : `Route ${new Date().toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' })}`;
+}
+const typedName = () => $('r-name').value.trim() || suggestName();
+function renderRoutes() {
+  $('r-now').hidden = !state.route.length;
+  const empty = document.createElement('p');
+  empty.textContent = 'Noch keine.';
+  $('r-list').replaceChildren(...(saved.length ? [...saved].sort((a, b) => b.saved - a.saved).map((r) => {
+    const row = document.createElement('div');
+    const open = document.createElement('button'), del = document.createElement('button');
+    open.type = del.type = 'button';
+    open.append(document.createElement('b'), document.createElement('small'));
+    open.firstChild.textContent = r.name;
+    const length = r.points.slice(1).reduce((sum, p, i) => sum + distance(r.points[i], p), 0);
+    open.lastChild.textContent = `${r.points.length} ${r.points.length === 1 ? 'Punkt' : 'Punkte'}, ${km(length)}, ${new Date(r.saved).toLocaleDateString('de-DE')}`;
+    open.onclick = () => { if (openRoute(r)) $('routes').close(); };
+    del.textContent = '✕';
+    del.setAttribute('aria-label', `${r.name} löschen`);
+    del.onclick = () => { if (confirm(`Gesicherte Route „${r.name}“ löschen?`) && storeRoutes(saved.filter((x) => x !== r))) { routeMsg(''); renderRoutes(); } };
+    row.append(open, del);
+    return row;
+  }) : [empty]));
+}
+function openRoute(r) {
+  if (state.flight) { routeMsg('Während eines Flugs lässt sich keine andere Route öffnen. Beende zuerst den Flug.', true); return false; }
+  if (state.route.length && !isSaved() && !confirm(`Die aktuelle Route ist nicht gesichert. Durch „${r.name}“ ersetzen?`)) return false;
+  state.route = r.points.map((p) => ({ ...p }));
+  state.startAlt = r.startAlt;
+  if (r.ratio !== null) state.ratio = r.ratio;
+  state.routeName = r.name;
+  state.auto = null;
+  autoUndo = null;
+  autoWaiting = false;
+  simD = 0;
+  routeChanged();
+  fitRoute();
+  return true;
+}
+$('openroutes').onclick = () => { routeMsg(''); $('r-name').value = state.route.length ? suggestName() : ''; renderRoutes(); $('routes').showModal(); $('routes').scrollTop = 0; };
+$('r-close').onclick = () => $('routes').close();
+$('r-name').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $('r-name').blur(); } };
+$('r-save').onclick = () => {
+  const r = currentRoute(typedName());
+  const old = saved.find((x) => x.name === r.name);
+  if (old && !sameRoute(old, r) && !confirm(`„${r.name}“ gibt es schon. Ersetzen?`)) return;
+  if (!storeRoutes([...saved.filter((x) => x !== old), r])) return;
+  state.routeName = $('r-name').value = r.name;
+  save();
+  routeMsg(`✓ „${r.name}“ gesichert`);
+  renderRoutes();
+};
+$('r-file').onclick = async () => {
+  const r = currentRoute(typedName());
+  const file = new File([toGpx(r)], fileName(r.name), { type: 'application/gpx+xml' });
+  // Am Handy über das Teilen-Menü („In Dateien sichern“, AirDrop, Nachricht), sonst als Download
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file);
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  routeMsg(`✓ Datei „${file.name}“ erstellt`);
+};
+$('r-import').onclick = () => $('r-pick').click();
+$('r-pick').onchange = async () => {
+  const file = $('r-pick').files[0];
+  if (!file) return;
+  try {
+    if (file.size > 5e6) throw new Error('Die Datei ist zu groß.');
+    const r = fromGpx(await file.text());
+    let entry = saved.find((x) => sameRoute(x, r));
+    if (!entry) {
+      entry = { ...r, name: freeName(r.name || file.name.replace(/\.\w+$/, '') || 'Route', saved.map((x) => x.name)), saved: Date.now() };
+      if (!storeRoutes([...saved, entry])) return;
+    }
+    renderRoutes();
+    routeMsg(`✓ „${entry.name}“ importiert`);
+    if (openRoute(entry)) $('routes').close();
+  } catch (e) { routeMsg(`Import nicht möglich: ${e.message}`, true); } finally { $('r-pick').value = ''; }
+};
 
 // Kartenauswahl
 $('openlayers').onclick = () => {

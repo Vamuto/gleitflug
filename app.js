@@ -1,7 +1,7 @@
 import { distance, bearing, ratioToAngle, angleToRatio, glidePath, required, along, altitudeAt, measured, section, planClimbs, mergeThermals } from './glide.js';
 import { CONTESTS, bestScore, densify, thin } from './score.js';
 import * as windView from './wind.js';
-import { windStore } from './wind-sources.js';
+import { LINKED, windStore } from './wind-sources.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -118,11 +118,11 @@ function loadWind() {
 /** Stationen im Umkreis mit brauchbarem Alter, nächste zuerst */
 function windNear() {
   const center = map.getCenter();
-  return [...wind.stations.values()].map((s) => ({ s, d: distance(center, s), age: windAge(s.last._id) }))
+  return [...LINKED, ...wind.stations.values()].map((s) => ({ s, d: distance(center, s), age: s.last ? windAge(s.last._id) : 0 }))
     .filter((w) => w.d <= state.windradius * 1000 && w.age <= WIND_GONE).sort((a, b) => a.d - b.d);
 }
-const windSvg = (last, size) => `<svg viewBox="-13 -13 26 26" width="${size}" height="${size}" aria-hidden="true">${windView.arrow({ dir: last['w-dir'] ?? undefined, avg: last['w-avg'], max: last['w-max'] ?? undefined })}</svg>`;
-const windPair = (last) => `${Math.round(last['w-avg'])} | ${Number.isFinite(last['w-max']) ? Math.round(last['w-max']) : '–'}`;
+const windSvg = (last, size) => `<svg viewBox="-13 -13 26 26" width="${size}" height="${size}" aria-hidden="true">${last ? windView.arrow({ dir: last['w-dir'] ?? undefined, avg: last['w-avg'], max: last['w-max'] ?? undefined }) : '<circle r="8" fill="#fff" stroke="#12202e" stroke-width="2"/><path d="M-3 3 3-3M-1.5-3H3V1.5" fill="none" stroke="#12202e" stroke-width="2"/>'}</svg>`;
+const windPair = (last) => !last ? 'Link' : `${Math.round(last['w-avg'])} | ${Number.isFinite(last['w-max']) ? Math.round(last['w-max']) : '–'}`;
 function placeWind() {
   const zoom = map.getZoom();
   const near = state.over.wind ? windNear() : [];
@@ -142,7 +142,7 @@ function placeWind() {
     const mark = windMarks.get(s.key);
     if (mark?.html === html && mark.className === className) continue;
     mark?.m.remove();
-    const m = L.marker(s, { icon: L.divIcon({ html, className, iconSize: [34, 34] }), zIndexOffset: -1500, alt: `Wind ${s.name}: ${windPair(s.last)} km/h` }).on('click', () => openWind(wind.stations.get(s.key) ?? s));
+    const m = L.marker(s, { icon: L.divIcon({ html, className, iconSize: [34, 34] }), zIndexOffset: -1500, alt: s.last ? `Wind ${s.name}: ${windPair(s.last)} km/h` : `Windstation ${s.name}, Werte beim Betreiber` }).on('click', () => openWind(wind.stations.get(s.key) ?? s));
     overlays.wind.layer.addLayer(m);
     windMarks.set(s.key, { m, html, className });
   }
@@ -159,9 +159,9 @@ function renderWindList() {
     b.type = 'button';
     b.className = age > WIND_OLD ? 'old' : '';
     const min = Math.round(age / 60);
-    b.innerHTML = `${windSvg(s.last, 34)}<span><b></b><small></small></span><i data-level="${windView.level(s.last['w-avg'])}">${Math.round(s.last['w-avg'])}</i><i data-level="${Number.isFinite(s.last['w-max']) ? windView.level(s.last['w-max'], true) : 'calm'}">${Number.isFinite(s.last['w-max']) ? Math.round(s.last['w-max']) : '–'}</i>`;
+    b.innerHTML = `${windSvg(s.last, 34)}<span><b></b><small></small></span>` + (!s.last ? '<em>Live-Seite</em>' : `<i data-level="${windView.level(s.last['w-avg'])}">${Math.round(s.last['w-avg'])}</i><i data-level="${Number.isFinite(s.last['w-max']) ? windView.level(s.last['w-max'], true) : 'calm'}">${Number.isFinite(s.last['w-max']) ? Math.round(s.last['w-max']) : '–'}</i>`);
     b.querySelector('b').textContent = s.name;
-    b.querySelector('small').textContent = `${Number.isFinite(s.alt) ? `${s.alt} m, ` : ''}${km(d)} ${windView.compass(bearing(map.getCenter(), s))}, vor ${min} Min`;
+    b.querySelector('small').textContent = `${Number.isFinite(s.alt) ? `${s.alt} m, ` : ''}${km(d)} ${windView.compass(bearing(map.getCenter(), s))}${s.last ? `, vor ${min} Min` : ''}`;
     b.onclick = () => openWind(s);
     return b;
   }));
@@ -190,7 +190,9 @@ async function openWind(s) {
     $('w-ageunit').textContent = age < 100 ? 'Min' : 'Uhr';
   };
   $('w-name').textContent = `${s.name}${Number.isFinite(s.alt) ? ` (${s.alt} m)` : ''}`;
-  show(s.last);
+  $('w-now').hidden = $('w-chart').hidden = !s.last;
+  $('w-live').hidden = !!s.last;
+  if (s.last) show(s.last); else $('w-live').href = s.url;
   const url = s.url || '';
   const link = $('w-source');
   link.textContent = s.source;
@@ -198,7 +200,7 @@ async function openWind(s) {
   /^https?:\/\//.test(url) ? link.setAttribute('href', url) : link.removeAttribute('href');
   $('w-plot').replaceChildren();
   $('w-scale').replaceChildren();
-  $('w-state').textContent = s.history ? 'Verlauf wird geladen …' : 'Für diese Station gibt es hier keinen Verlauf.';
+  $('w-state').textContent = s.history ? 'Verlauf wird geladen …' : !s.last ? 'Die Live-Werte und den Verlauf der letzten 24 Stunden zeigt der Betreiber auf seiner Seite.' : 'Für diese Station gibt es hier keinen Verlauf.';
   if (!$('wind').open) $('wind').showModal();
   $('wind').scrollTop = 0;
   if (!s.history) return;

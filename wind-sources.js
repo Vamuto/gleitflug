@@ -25,6 +25,11 @@ const isNum = Number.isFinite;
 const ago = (hours) => new Date(Date.now() - hours * 3600000).toISOString().slice(0, 16) + 'Z';
 const valid = (m) => isNum(m['w-avg']);
 
+/** Stationen, deren Werte nicht übernommen werden dürfen: nur Ort und Link zur Live-Seite des Betreibers */
+export const LINKED = [
+  { key: 'link-wallberg', name: 'Wallberg Hintermaueralm', alt: 1660, lat: 47.6635, lng: 11.7941, source: 'Fliegerclub Tegernsee (DGCTT)', url: 'https://dgctt.kittel.it/', last: null, history: null },
+];
+
 export function fromMobi(list) {
   return list.filter((s) => s.loc && s.last && valid(s.last)).map((s) => ({
     key: s._id, name: s.name, alt: s.alt, lat: s.loc.coordinates[1], lng: s.loc.coordinates[0], last: s.last,

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { distance } from '../glide.js';
-import { fromGeo, fromMobi, fromSky, fromTirol, get, windStore } from '../wind-sources.js';
+import { LINKED, fromGeo, fromMobi, fromSky, fromTirol, get, windStore } from '../wind-sources.js';
 
 test('DWD stündlich: Vorhersagen und künftige Werte sind keine Messungen', () => {
   const row = (h, source_id, extra) => ({ timestamp: `2027-01-01T${h}:00:00+00:00`, source_id, wind_speed: 40, wind_direction: 170, wind_gust_speed: 50, temperature: -2, ...extra });
@@ -67,4 +67,8 @@ test('Anderer Umkreis während des Ladens: wird gemeldet und danach nachgeladen'
   assert.equal(urls.filter((u) => /brightsky/.test(u)).length, 1);
   await store.load(at, 50000);
   assert.equal(urls.filter((u) => /winds.mobi/.test(u)).length, 2);
+});
+test('Verlinkte Stationen: Ort und Live-Seite, aber keine Messwerte', () => {
+  assert.ok(LINKED.some((s) => s.name.startsWith('Wallberg')));
+  for (const s of LINKED) { assert.equal(s.last, null); assert.match(s.url, /^https:/); assert.ok(s.lat > 45 && s.lng > 5); }
 });

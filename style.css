@@ -184,3 +184,5 @@ body[data-mode=plan] #list .up{margin-right:-2px}
 #wl-rows{display:grid;gap:6px}#wl-rows button{display:grid;grid-template-columns:34px minmax(0,1fr) 44px 44px;align-items:center;gap:6px;text-align:left;padding:7px 8px}
 #wl-rows svg{overflow:visible}#wl-rows b{display:block;line-height:1.2;overflow-wrap:anywhere}#wl-rows small{display:block;font-weight:400;font-size:13px;color:var(--muted)}
 #wl-rows i{font-style:normal;font-weight:700;text-align:center;border-radius:8px;padding:9px 0;box-shadow:inset 0 0 0 1px #0002}#wl-rows .old svg,#wl-rows .old i{opacity:.5}
+#w-live{display:grid;place-items:center;min-height:52px;border-radius:12px;background:#12202e;color:#fff;font-weight:700;text-decoration:none}#w-live[hidden],#w-now[hidden],#w-chart[hidden]{display:none}
+#wl-rows em{grid-column:3/5;font-style:normal;font-size:14px;text-align:center}

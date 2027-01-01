@@ -694,6 +694,7 @@ function fillSettings() {
   $('set-radius').value = state.radius;
 }
 $('openset').onclick = () => { fillSettings(); $('settings').showModal(); };
+$('openlicenses').onclick = () => { $('licenses').showModal(); $('licenses').scrollTop = 0; };
 const bind = (id, apply) => { $(id).onchange = () => { const v = parse($(id)); if (Number.isFinite(v) && v > 0) apply(v); save(); fillSettings(); update(); }; };
 bind('set-ratio', setRatio);
 bind('set-angle', (v) => { if (v < 45) setRatio(angleToRatio(v)); });

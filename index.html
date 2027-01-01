@@ -97,7 +97,57 @@
     <label>Sicherheitshöhe über Grund <span class="field"><input id="set-safety" inputmode="numeric"> m</span></label>
     <label>Wegpunkt erreicht im Umkreis von <span class="field"><input id="set-radius" inputmode="numeric"> m</span></label>
     <p class="muted">Keine Lufträume, Seile oder Leitungen. GPS-Höhe und Geländedaten können um einige Dutzend Meter abweichen. Kein Ersatz für eigene Einschätzung und zugelassene Instrumente.</p>
+    <button type="button" id="openlicenses" class="wide">Karten und Lizenzen</button>
     <button class="primary wide">Fertig</button>
+  </form>
+</dialog>
+<dialog id="licenses" aria-labelledby="lictitle">
+  <form method="dialog">
+    <h2 id="lictitle" tabindex="-1" autofocus>Karten und Lizenzen</h2>
+    <p>Gleitflug zeigt Karten und Geländedaten dieser Anbieter. Die Karten werden in der App vergrößert, überlagert und für die Nutzung ohne Netz gespeichert. Die Anbieter übernehmen keine Gewähr und stehen nicht hinter dieser App.</p>
+    <section>
+      <h3>OpenTopoMap</h3>
+      <p>Kartendaten: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a>, SRTM. Kartendarstellung: © <a href="https://opentopomap.org" target="_blank" rel="noopener">OpenTopoMap</a>, Lizenz <a href="https://creativecommons.org/licenses/by-sa/3.0/deed.de" target="_blank" rel="noopener">CC BY-SA 3.0</a></p>
+    </section>
+    <section>
+      <h3>OpenStreetMap</h3>
+      <p>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a>. Daten unter der <a href="https://opendatacommons.org/licenses/odbl/" target="_blank" rel="noopener">Open Database License (ODbL)</a></p>
+    </section>
+    <section>
+      <h3>BayernAtlas</h3>
+      <p>Kartendienst der Bayerischen Vermessungsverwaltung, <a href="https://www.geodaten.bayern.de/odd/m/3/pdf/WMTS_Nutzungshinweise.pdf" target="_blank" rel="noopener">Nutzungshinweise (PDF)</a></p>
+      <p><b>Topographisch:</b> © Datenquellen: Bayerische Vermessungsverwaltung, GeoBasis-DE / <a href="https://www.bkg.bund.de" target="_blank" rel="noopener">BKG</a> 2021/2023 – Daten verändert</p>
+      <p><b>Webkarte und Beschriftung:</b> © Datenquellen: Bayerische Vermessungsverwaltung, GeoBasis-DE / <a href="https://www.bkg.bund.de" target="_blank" rel="noopener">BKG</a> 2023 – Daten verändert</p>
+      <p><b>Luftbild:</b> © Datenquellen: Bayerische Vermessungsverwaltung, Europäische Union, enthält Copernicus Sentinel-2 Daten 2018, verarbeitet durch das Bundesamt für Kartographie und Geodäsie (BKG)</p>
+      <p>Außerhalb Bayerns erscheint OpenTopoMap.</p>
+    </section>
+    <section>
+      <h3>Tirol</h3>
+      <p>Datenquelle: Land Tirol - <a href="https://data.tirol.gv.at" target="_blank" rel="noopener">data.tirol.gv.at</a>, <a href="https://www.data.gv.at/katalog/dataset/a0535d6d-4c34-4524-9591-e9e51e3d28c4" target="_blank" rel="noopener">eGrundkarte Tirol</a>, Lizenz <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener">CC BY 4.0</a></p>
+      <p>Datengrundlagen laut <a href="https://www.tirol.gv.at/statistik-budget/tiris/tiris-geodatendienste/impressum-elektronische-karte-tirol" target="_blank" rel="noopener">Impressum</a>: Land Tirol (tiris), Landeshauptstadt Innsbruck, Tiroler Gemeinden, <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap-Mitwirkende</a>, EOX IT Services GmbH (<a href="https://s2maps.eu" target="_blank" rel="noopener">Sentinel-2 cloudless</a>)</p>
+    </section>
+    <section>
+      <h3>Höhendaten</h3>
+      <p><a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a> von Mapzen, bereitgestellt über Amazon Web Services. <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">Einzelheiten zu den Quellen</a></p>
+      <ul lang="en">
+        <li>ArcticDEM terrain data: DEM(s) were created from DigitalGlobe, Inc., imagery and funded under National Science Foundation awards 1043681, 1559691, and 1542736</li>
+        <li>Australia terrain data © Commonwealth of Australia (Geoscience Australia) 2017</li>
+        <li>Austria terrain data © offene Daten Österreichs – Digitales Geländemodell (DGM) Österreich</li>
+        <li>Canada terrain data contains information licensed under the Open Government Licence – Canada</li>
+        <li>Europe terrain data produced using Copernicus data and information funded by the European Union – EU-DEM layers</li>
+        <li>Global ETOPO1 terrain data: U.S. National Oceanic and Atmospheric Administration</li>
+        <li>Mexico terrain data source: INEGI, Continental relief, 2016</li>
+        <li>New Zealand terrain data Copyright 2011 Crown copyright (c) Land Information New Zealand and the New Zealand Government (All rights reserved)</li>
+        <li>Norway terrain data © Kartverket</li>
+        <li>United Kingdom terrain data © Environment Agency copyright and/or database right 2015. All rights reserved</li>
+        <li>United States 3DEP (formerly NED) and global GMTED2010 and SRTM terrain data courtesy of the U.S. Geological Survey</li>
+      </ul>
+    </section>
+    <section>
+      <h3>Software</h3>
+      <p>Kartenanzeige: <a href="https://leafletjs.com" target="_blank" rel="noopener">Leaflet</a> 1.9.4, © 2010–2023 Volodymyr Agafonkin, © 2010–2011 CloudMade, <a href="https://github.com/Leaflet/Leaflet/blob/v1.9.4/LICENSE" target="_blank" rel="noopener">BSD-2-Clause-Lizenz</a></p>
+    </section>
+    <button class="primary wide">Zurück</button>
   </form>
 </dialog>
 <dialog id="layers">

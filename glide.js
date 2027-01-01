@@ -21,97 +21,96 @@ export const angleToRatio = (deg) => 1 / Math.tan(rad(deg));
 
 export const lerp = (a, b, t) => ({ lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t });
 
-/** So nah (m) am vorherigen Wegpunkt gilt ein Thermikpunkt als dort erkreist, nicht als angeflogen. */
+/** So nah (m) am vorherigen Wegpunkt gehört ein Thermikpunkt zu diesem: zieht mit und gilt mit ihm als erreicht. */
 export const THERMAL_RANGE = 500;
 
 /**
  * Gleitflug von origin {lat,lng,alt} über points bis zum letzten Punkt.
  * ground(p) liefert die Geländehöhe oder null, wenn sie (noch) unbekannt ist.
  * launch: true, wenn origin ein Startplatz ist (Kulanz auf den ersten Metern).
+ * climbFirst: false im Flug, dann zählt bis zum ersten Punkt nur die echte Höhe.
  *
- * Punkte mit climbTo (m über Meer) sind Thermikpunkte: Sie werden auf dieser Höhe verlassen.
- * Liegt einer direkt neben dem vorherigen Wegpunkt, wird zwischen beiden gekreist statt geglitten.
+ * Punkte mit climbTo (m über Meer) sind Thermikpunkte: Am Punkt davor wird auf diese Höhe aufgedreht,
+ * von dort geht es im Gleitflug weiter. Die geplante Höhe gilt auch, wenn der Punkt davor nicht
+ * erreichbar ist; dessen eigener Status und die Lücke in gaps zeigen das Problem an.
  *
- * samples: Profilpunkte {d, alt, ground}
- * arrivals: je Punkt {d, leg, low, alt, gain, circled, need, ground, agl, status, hit}
- *   low Höhe ohne Aufdrehen, alt Höhe am Punkt (nach dem Aufdrehen), gain erkreister Höhengewinn, agl = alt über Grund
- *   need nötige Höhe am Punkt bis zum nächsten Aufdrehen bzw. Ziel (null: unbekannt)
+ * samples: Profilpunkte {d, alt, ground, lost}, lost = hinter einem Hindernis
+ * arrivals: je Punkt {d, leg, start, gain, alt, need, ground, agl, status}
+ *   start Höhe am Beginn des Abschnitts (nach dem Aufdrehen), gain erkreister Gewinn, alt Ankunftshöhe
+ *   need nötige Starthöhe des Abschnitts bis zum nächsten Aufdrehen bzw. Ziel (null: unbekannt)
  * status: ok | low (unter Sicherheitshöhe) | below (unter Grund) | blocked (Gelände vorher im Weg) | unknown
- * hit: erste Stelle, an der der Gleitpfad das Gelände berührt, oder null
+ * gaps: nicht fliegbare Stücke {from, to, lat, lng, ground}, beginnend an der Geländeberührung
  */
-export function glidePath({ origin, points, ratio, safety, ground, launch = true, step = 100 }) {
+export function glidePath({ origin, points, ratio, safety, ground, launch = true, climbFirst = true, step = 100 }) {
   const samples = [];
   const arrivals = [];
+  const gaps = [];
   const g0 = ground(origin);
-  samples.push({ d: 0, alt: origin.alt, ground: g0 });
+  samples.push({ d: 0, alt: origin.alt, ground: g0, lost: false });
   // Start vom Boden: Die Geländedaten sind auf rund 30 m gerastert, flache Startwiesen würden sonst als
   // Hindernis zählen. Geprüft wird, sobald der Pfad einmal 30 m Luft hatte, spätestens nach 500 m.
   let airborne = !launch || g0 === null || origin.alt - g0 >= 30;
   let d = 0;
   let hit = null;
-  let gap = g0 === null;
-  let prev = origin;
-  let from = origin.alt; // Höhe am Beginn des Abschnitts
+  let unknown = g0 === null;
+  let prev = { alt: origin.alt, ground: g0, lat: origin.lat, lng: origin.lng };
   for (const [k, p] of points.entries()) {
     const leg = distance(prev, p);
-    const low = from - leg / ratio;
+    const climbs = p.climbTo > prev.alt && (k > 0 || climbFirst);
+    const start = climbs ? p.climbTo : prev.alt;
+    if (climbs) {
+      if (hit) gaps.push({ ...hit, to: d });
+      hit = null;
+      unknown = prev.ground === null;
+      airborne = airborne || prev.ground === null || start - prev.ground >= 30;
+      samples.push({ d, alt: start, ground: prev.ground, lost: false });
+    }
     const g = ground(p);
-    const climbs = !hit && p.climbTo > low;
-    const circled = climbs && k > 0 && leg <= THERMAL_RANGE;
-    if (!circled) {
-      const n = Math.max(1, Math.ceil(leg / step));
-      for (let i = 1; i <= n; i++) {
-        const pos = i === n ? p : lerp(prev, p, i / n);
-        const dist = d + (leg * i) / n;
-        const alt = from - (leg * i) / n / ratio;
-        const gr = i === n ? g : ground(pos);
-        samples.push({ d: dist, alt, ground: gr });
-        if ((gr !== null && alt - gr >= 30) || dist > 500) airborne = true;
-        if (gr === null) gap = true;
-        else if (!hit && i < n && airborne && alt < gr) hit = { d: dist, lat: pos.lat, lng: pos.lng, ground: gr };
-      }
-    } else if (g === null) gap = true;
+    const n = Math.max(1, Math.ceil(leg / step));
+    for (let i = 1; i <= n; i++) {
+      const pos = i === n ? p : lerp(prev, p, i / n);
+      const dist = d + (leg * i) / n;
+      const alt = start - (leg * i) / n / ratio;
+      const gr = i === n ? g : ground(pos);
+      samples.push({ d: dist, alt, ground: gr, lost: Boolean(hit) });
+      if ((gr !== null && alt - gr >= 30) || dist > 500) airborne = true;
+      if (gr === null) unknown = true;
+      else if (!hit && i < n && airborne && alt < gr) hit = { from: dist, lat: pos.lat, lng: pos.lng, ground: gr };
+    }
     d += leg;
-    const reached = !hit && (circled || g === null || low >= g);
-    const alt = climbs && reached ? p.climbTo : low;
-    if (alt > low) samples.push({ d, alt, ground: g });
-    // Ein angeflogener Thermikpunkt muss schon vor dem Aufdrehen sicher erreicht werden
-    const margin = g === null ? null : (circled ? alt : low) - g;
+    const alt = start - leg / ratio;
+    const agl = g === null ? null : alt - g;
     let status;
     if (hit) status = 'blocked';
-    else if (margin !== null && margin < 0) status = 'below';
-    else if (margin === null || gap) status = 'unknown';
-    else status = margin < safety ? 'low' : 'ok';
-    const gain = alt - (circled ? from : low);
-    arrivals.push({ d, leg, low, alt, gain, circled, need: null, ground: g, agl: g === null ? null : alt - g, status, hit });
-    if (!hit && margin !== null && margin < 0) hit = { d, lat: p.lat, lng: p.lng, ground: g };
-    from = alt;
-    prev = p;
+    else if (agl !== null && agl < 0) status = 'below';
+    else if (agl === null || unknown) status = 'unknown';
+    else status = agl < safety ? 'low' : 'ok';
+    if (!hit && agl !== null && agl < 0) hit = { from: d, lat: p.lat, lng: p.lng, ground: g };
+    arrivals.push({ d, leg, start, gain: start - prev.alt, alt, need: null, ground: g, agl, status });
+    prev = { alt, ground: g, lat: p.lat, lng: p.lng };
   }
-  const last = points.length - 1;
+  if (hit) gaps.push({ ...hit, to: d });
   arrivals.forEach((a, k) => {
-    if (k === last) return;
-    // Bis dahin muss die Höhe reichen: nächster Thermikpunkt oder der Wegpunkt direkt davor
-    const climbsAt = (i) => points[i].climbTo || (points[i + 1].climbTo && arrivals[i + 1].leg <= THERMAL_RANGE);
-    let stop = k + 1;
-    while (stop < last && !climbsAt(stop)) stop++;
-    const end = arrivals[stop].d;
-    const ahead = samples.filter((s) => s.d >= a.d && s.d <= end);
+    let stop = k;
+    while (stop < points.length - 1 && !points[stop + 1].climbTo) stop++;
+    const begin = a.d - a.leg;
+    const ahead = samples.filter((s) => s.d >= begin && s.d <= arrivals[stop].d);
     if (ahead.some((s) => s.ground === null)) return;
     a.need = Math.max(
-      ...ahead.map((s) => s.ground + (s.d - a.d) / ratio),
-      ...arrivals.slice(k + 1, stop + 1).map((w) => w.ground + safety + (w.d - a.d) / ratio),
+      ...ahead.map((s) => s.ground + (s.d - begin) / ratio),
+      ...arrivals.slice(k, stop + 1).map((w) => w.ground + safety + (w.d - begin) / ratio),
     );
   });
-  return { samples, arrivals, hit, total: d };
+  return { samples, arrivals, gaps, total: d };
 }
 
-/** Höhe auf dem Flugweg nach dist Metern; an einem angeflogenen Thermikpunkt gilt noch die Ankunftshöhe. */
+/** Höhe auf dem Flugweg nach dist Metern; an einem Punkt gilt die Ankunftshöhe vor dem Aufdrehen. */
 export function altitudeAt(path, dist) {
   let d = 0;
   let alt = path.samples[0].alt;
+  if (dist <= 0) return alt;
   for (const a of path.arrivals) {
-    if (dist <= a.d) return a.leg ? alt + (((a.circled ? a.alt : a.low) - alt) * (dist - d)) / a.leg : alt;
+    if (dist <= a.d) return a.leg ? a.start + ((a.alt - a.start) * (dist - d)) / a.leg : alt;
     d = a.d;
     alt = a.alt;
   }
@@ -143,4 +142,15 @@ export function measured(fixes, windowMs = 30000) {
   const dAlt = end.alt - start.alt;
   // Weniger als 5 m Höhenverlust geht im GPS-Rauschen unter.
   return { vario: dAlt / dt, speed: dist / dt, ratio: dAlt < -5 && dist > 50 ? dist / -dAlt : null };
+}
+
+/** Teilstück der Route zwischen zwei Entfernungen vom Anfang. */
+export function section(route, from, to) {
+  const out = [along(route, from)];
+  let d = 0;
+  for (let i = 1; i < route.length; i++) {
+    d += distance(route[i - 1], route[i]);
+    if (d > from && d < to) out.push(route[i]);
+  }
+  return [...out, along(route, to)];
 }

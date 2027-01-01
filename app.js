@@ -1,5 +1,6 @@
 import { distance, bearing, ratioToAngle, angleToRatio, glidePath, required, along, altitudeAt, measured, section, planClimbs, mergeThermals, offset } from './glide.js';
 import { CONTESTS, bestScore, densify, thin } from './score.js';
+import { DEMO_ROUTE, demoFixes } from './demo.js';
 import * as windView from './wind.js';
 import { clean, fileName, freeName, fromGpx, sameRoute, toGpx } from './routes.js';
 import { LINKED, windStore } from './wind-sources.js';
@@ -18,7 +19,8 @@ const state = { route: [], startAlt: null, ratio: 8, safety: 150, radius: 200, l
 try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch { /* beschädigter Speicher: Standardwerte */ }
 // Ein laufender Flug übersteht ein Neuladen, aber nicht den nächsten Tag.
 if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* Speicher voll oder gesperrt */ } };
+let demo = null; // laufender Demoflug; keep = eigene Route, die währenddessen unverändert gespeichert bleibt
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(demo ? { ...state, ...demo.keep } : state)); } catch { /* Speicher voll oder gesperrt */ } };
 
 // Frühere Fassungen hatten eigene Thermikpunkte: in den Wegpunkt davor übernehmen
 if (state.thermals) {
@@ -619,6 +621,7 @@ try {
   track.setLatLngs(flown);
 } catch { flown = []; }
 function saveTrack() {
+  if (demo) return;
   trackSaved = Date.now();
   try { localStorage.setItem(TRACK_KEY, JSON.stringify(flown.map((p) => [+p.lat.toFixed(5), +p.lng.toFixed(5)]))); } catch { /* Speicher voll */ }
 }
@@ -811,6 +814,9 @@ function renderFly(flying, next) {
   btn.textContent = flying ? 'Flug beenden' : 'Flug starten';
   btn.classList.toggle('stop', Boolean(flying));
   btn.disabled = !flying && state.route.length < 2;
+  btn.hidden = Boolean(demo);
+  $('demo').hidden = Boolean(flying);
+  $('demobar').hidden = !demo;
   const g = fix ? ground(fix) : null;
   $('f-alt').textContent = metres(fix?.alt);
   $('f-gnd').textContent = g === null || fix.alt === null ? '–' : metres(Math.max(0, fix.alt - g));
@@ -916,7 +922,7 @@ function notice() {
   const flying = mode === 'fly' && state.flight;
   document.body.classList.toggle('stale', Boolean(flying && stale > 10));
   let msg = '';
-  if (gpsError) msg = gpsError;
+  if (gpsError && !demo) msg = gpsError;
   else if (flying && stale > 10) msg = `Seit ${Math.round(stale)} s kein GPS-Signal. Werte sind veraltet.`;
   else if (mode === 'fly' && fix && fix.alt === null) msg = 'Das Gerät liefert keine GPS-Höhe.';
   else if (mode !== 'plan' && state.route.length < 2) msg = 'Lege zuerst unter „Planen“ eine Route mit mindestens zwei Punkten an.';
@@ -931,7 +937,7 @@ $('notice').onclick = () => { if ($('notice').textContent.startsWith('Zum Instal
 function startGps() {
   if (watchId !== null) return;
   if (!navigator.geolocation) { gpsError = 'Dieser Browser unterstützt kein GPS.'; notice(); return; }
-  watchId = navigator.geolocation.watchPosition(onFix, (e) => {
+  watchId = navigator.geolocation.watchPosition((p) => { if (!demo) onFix(p); }, (e) => {
     if (e.code === 1) {
       gpsError = 'Kein Zugriff auf den Standort. Erlaube ihn in den iPhone-Einstellungen unter Datenschutz > Ortungsdienste.';
       navigator.geolocation.clearWatch(watchId);
@@ -941,14 +947,15 @@ function startGps() {
   }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
 }
 
-function onFix({ coords: c, timestamp }) {
+/** clock: Flugzeit in ms, falls sie im Demoflug schneller läuft als die Uhr */
+function onFix({ coords: c, timestamp }, clock = timestamp) {
   gpsError = '';
   const first = !fix;
   const heading = c.speed > 1 && Number.isFinite(c.heading) ? c.heading : null;
   fix = { lat: c.latitude, lng: c.longitude, alt: Number.isFinite(c.altitude) ? c.altitude : null, acc: c.accuracy, heading, t: timestamp };
   if (fix.alt !== null && fix.acc <= 100) {
-    fixes.push(fix);
-    fixes = fixes.filter((f) => fix.t - f.t <= 60000);
+    fixes.push({ ...fix, t: clock });
+    fixes = fixes.filter((f) => clock - f.t <= 60000);
   }
   if (state.flight && fix.acc <= 100) {
     record(fix);
@@ -987,6 +994,7 @@ document.addEventListener('visibilitychange', () => { if (!state.flight) return;
 
 // ---------- Bedienung ----------
 function setMode(m) {
+  if (demo && m !== 'fly') endDemo();
   mode = m;
   stopPlay();
   document.body.dataset.mode = m;
@@ -1052,6 +1060,67 @@ $('flytoggle').onclick = () => {
   save();
   update();
 };
+// ---------- Demoflug ----------
+function startDemo() {
+  const own = state.route.length > 1;
+  const alt = own ? startAltitude() : DEMO_ROUTE.startAlt;
+  if (alt === null) { alert('Die Geländedaten für deine Route werden noch geladen. Versuche es gleich noch einmal.'); return; }
+  const { route, startAlt, auto, routeName } = state;
+  demo = { keep: { route, startAlt, auto, routeName, flight: null }, flown, flownDist, timer: 0, i: 0, paused: false, list: [] };
+  state.route = (own ? route : DEMO_ROUTE.points).map((p) => ({ ...p }));
+  state.startAlt = alt;
+  compute();
+  demo.list = demoFixes(state.route, plan.arrivals, ground);
+  follow = true;
+  $('locate').classList.add('on');
+  keepAwake(true);
+  buildList();
+  buildMarks();
+  rewindDemo();
+  demo.timer = setInterval(stepDemo, 400);
+  $('panel').scrollTop = 0;
+}
+function rewindDemo() {
+  state.flight = { next: 1, started: Date.now() };
+  fix = null;
+  fixes = [];
+  resetTrack();
+  demo.i = 0;
+  demo.paused = false;
+  stepDemo();
+}
+function stepDemo() {
+  const f = demo.list[demo.i];
+  if (demo.paused || !f) { fix.t = Date.now(); } // Position bleibt stehen, gilt aber nicht als veraltet
+  else {
+    demo.i++;
+    onFix({ coords: { latitude: f.lat, longitude: f.lng, altitude: f.alt, accuracy: 5, speed: 10, heading: f.heading }, timestamp: Date.now() }, f.t * 1000);
+  }
+  const over = demo.i >= demo.list.length;
+  $('demotext').textContent = over ? 'Demoflug zu Ende' : 'Demoflug: Position simuliert, im Zeitraffer';
+  $('demopause').textContent = over ? 'Nochmal' : demo.paused ? 'Weiter' : 'Pause';
+}
+function endDemo() {
+  clearInterval(demo.timer);
+  Object.assign(state, demo.keep);
+  ({ flown, flownDist } = demo);
+  demo = null;
+  track.setLatLngs(flown);
+  scoreCache = { key: '', at: 0, value: null };
+  fix = null;
+  fixes = [];
+  meMark.remove();
+  keepAwake(false);
+  save();
+  buildList();
+  buildMarks();
+  update();
+  fitRoute();
+  if (mode === 'fly') startGps();
+}
+$('demo').onclick = startDemo;
+$('demoend').onclick = endDemo;
+$('demopause').onclick = () => { if (demo.i >= demo.list.length) rewindDemo(); else { demo.paused = !demo.paused; stepDemo(); } };
 $('prev').onclick = () => setNext(nextIndex() - 1);
 $('skip').onclick = () => setNext(nextIndex() + 1);
 

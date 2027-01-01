@@ -197,3 +197,5 @@ body[data-mode=plan] #list .up{margin-right:-2px}
 #f-off div{display:grid}#f-off strong{font-size:22px;line-height:1.15;font-variant-numeric:tabular-nums;white-space:nowrap}#f-off .lab{font-size:13px}#o-view{display:block;width:86px;background:var(--soft);border-radius:8px}
 #o-far{grid-column:1/-1;margin:0;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #set-offset{flex:none;width:28px;height:28px;accent-color:var(--ink)}
+#demobar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;background:#ffe9a8;border-radius:12px;padding:6px 6px 6px 12px;font-size:14px;font-weight:700;line-height:1.25}#demobar button{min-height:44px;padding:0 12px;background:#fff}
+#demobar[hidden],#demo[hidden],#flytoggle[hidden]{display:none}#demo{flex:none;place-items:center}

@@ -24,6 +24,10 @@
     <button id="openlayers" aria-label="Karte wählen"><svg viewBox="0 0 24 24"><path d="M12 3 21 8 12 13 3 8ZM4 12.5 12 17 20 12.5M4 16.5 12 21 20 16.5" stroke-linejoin="round"/></svg></button>
     <button id="openset" aria-label="Einstellungen"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="3"/><circle cx="8" cy="17" r="3"/></svg></button>
   </div>
+  <div id="planbtns">
+    <button id="placing" aria-pressed="true"><span>Punkte setzen: <b>an</b></span></button>
+    <button id="undo" aria-label="Letzte Änderung rückgängig machen" hidden><svg viewBox="0 0 24 24"><path d="M8 4 4 8l4 4M4 8h10a5.5 5.5 0 0 1 0 11H8" stroke-linejoin="round"/></svg></button>
+  </div>
 </main>
 
 <div id="splitter" role="separator" aria-orientation="horizontal" aria-label="Höhe des unteren Bereichs" tabindex="0"><i></i></div>
@@ -33,6 +37,7 @@
   <div id="zonekey" hidden><span data-z="ok">frei</span><span data-z="bad">im Luftraum</span><span data-z="soft">zeitweise gesperrt</span><span data-z="none">ohne Daten</span><span data-z="lost">unter Gelände</span></div>
   <div class="only-plan">
     <p id="planhint" class="hint"></p>
+    <p id="taphint" class="hint"></p>
     <div id="planhead" class="row between">
       <label class="inline">Starthöhe <input id="startalt" type="number" inputmode="numeric" min="0" max="9000"> m</label>
       <button id="clear" class="quiet">Route löschen</button>
@@ -100,7 +105,7 @@
 
   <div id="autobox" class="only-plan">
     <button id="auto" class="wide">↻ Aufdrehen berechnen</button>
-    <div id="autorow" class="row between" hidden><span id="autoinfo" role="status"></span><button id="autoundo" class="quiet">Rückgängig</button></div>
+    <div id="autorow" class="row between" hidden><span id="autoinfo" role="status"></span></div>
   </div>
 
   <div id="chart" role="img" aria-label="Höhenprofil mit Gleitpfad und Gelände"></div>

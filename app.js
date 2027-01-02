@@ -5,6 +5,7 @@ import * as windView from './wind.js';
 import { clean, fileName, freeName, fromGpx, sameRoute, toGpx } from './routes.js';
 import { LINKED, windStore } from './wind-sources.js';
 import { KINDS, around, check, column, covered, limits, widen, inside as contains, unpack } from './airspace.js';
+import { history } from './undo.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -21,7 +22,12 @@ try { Object.assign(state, JSON.parse(localStorage.getItem(KEY)) || {}); } catch
 // Ein laufender Flug übersteht ein Neuladen, aber nicht den nächsten Tag.
 if (state.flight && Date.now() - state.flight.started > 12 * 3600e3) state.flight = null;
 let demo = null; // laufender Demoflug; keep = eigene Route, die währenddessen unverändert gespeichert bleibt
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(demo ? { ...state, ...demo.keep } : state)); } catch { /* Speicher voll oder gesperrt */ } };
+const undo = history();
+const save = () => {
+  // Getippte Zahlen und Namen zählen je Feld als ein Schritt
+  if (!demo) undo.note(state, document.activeElement?.matches('#list input') ? document.activeElement : null);
+  try { localStorage.setItem(KEY, JSON.stringify(demo ? { ...state, ...demo.keep } : state)); } catch { /* Speicher voll oder gesperrt */ }
+};
 
 // Frühere Fassungen hatten eigene Thermikpunkte: in den Wegpunkt davor übernehmen
 if (state.thermals) {
@@ -33,7 +39,10 @@ if (state.thermals) {
   save();
 }
 
+undo.note(state); // Ausgangsstand
+
 let mode = state.flight ? 'fly' : 'plan';
+let placing = state.route.length < 2; // beim Planen: setzt ein Tipp auf die Karte einen Punkt?
 let plan = null;      // geplanter Gleitpfad ab Start
 let live = null;      // Gleitpfad ab aktueller Position
 let fix = null;       // letzte GPS-Position {lat,lng,alt,t,acc,heading}
@@ -129,6 +138,8 @@ function airLimit(v) {
   if (v.g === undefined) return msl;
   return msl ? `${msl}, mindestens ${metres(v.g)} über Grund` : v.g ? `${metres(v.g)} über Grund` : 'Boden';
 }
+// Knöpfe auf der Karte: dort keine Schilder und „+“
+const keyRects = () => [$('mapbtns'), $('planbtns')].filter((e) => e.offsetWidth).map((e) => [e.offsetLeft, e.offsetTop, e.offsetLeft + e.offsetWidth, e.offsetTop + e.offsetHeight]);
 function placeAir() {
   const zoom = map.getZoom();
   const box = map.getBounds().pad(0.2);
@@ -138,10 +149,10 @@ function placeAir() {
   const keep = new Set(wanted);
   for (const [a, m] of airMarks) if (!keep.has(a) || m.strong !== hit.has(a)) { m.shape.remove(); m.label?.remove(); airMarks.delete(a); }
   const view = map.getSize(), spots = [];
-  const keys = $('mapbtns');
+  const keys = keyRects();
   for (let y = 1; y < 8; y++) for (let x = 0; x < 5; x++) {
     const at = [85 + (x * (view.x - 170)) / 4, (y * view.y) / 8];
-    if (at[0] + 85 < keys.offsetLeft || at[1] - 20 > keys.offsetTop + keys.offsetHeight) spots.push(at);
+    if (!keys.some(([l, t, r, b]) => at[0] + 85 > l && at[0] - 85 < r && at[1] + 20 > t && at[1] - 20 < b)) spots.push(at);
   }
   const used = [], points = state.route.map((p) => map.latLngToContainerPoint(p));
   for (const a of wanted.sort((p, q) => hit.has(q) - hit.has(p))) {
@@ -583,13 +594,13 @@ const arrowIcon = (deg, color) => divIcon(`<svg viewBox="0 0 36 36" style="trans
 let wpMarks = [];
 
 function fitRoute(animate = true) {
-  if (state.route.length > 1) map.fitBounds(L.latLngBounds(state.route), { paddingTopLeft: [40, 40], paddingBottomRight: [130, 50], maxZoom: 14, animate });
+  if (state.route.length > 1) map.fitBounds(L.latLngBounds(state.route), { paddingTopLeft: [40, 40], paddingBottomRight: [130, mode === 'plan' && map.getSize().y > 350 ? 80 : 50], maxZoom: 14, animate });
   else if (state.route.length) map.setView(state.route[0], 13, { animate });
 }
 
 map.on('contextmenu', (e) => openAirAt(e.latlng)); // langes Drücken, auch beim Planen
 map.on('click', (e) => {
-  if (mode !== 'plan') { openAirAt(e.latlng); return; }
+  if (mode !== 'plan' || !placing) { openAirAt(e.latlng); return; }
   state.route.push({ lat: e.latlng.lat, lng: e.latlng.lng, name: '' });
   routeChanged();
   $('panel').scrollTop = $('panel').scrollHeight;
@@ -599,7 +610,7 @@ map.on('dragstart', () => { follow = false; $('locate').classList.remove('on'); 
 // ---------- Route bearbeiten ----------
 function routeChanged() {
   if (state.route.length < 2) { autoWaiting = false; state.auto = null; }
-  if (!state.route.length) state.routeName = '';
+  if (!state.route.length) { state.routeName = ''; placing = true; }
   save();
   buildList();
   buildMarks();
@@ -616,6 +627,25 @@ function buildMarks() {
   });
   buildAddMarks();
 }
+
+// ---------- Punkte setzen an/aus, Rückgängig ----------
+function setPlacing(on) { placing = on; update(); }
+$('placing').onclick = () => setPlacing(!placing);
+$('undo').onclick = () => {
+  const empty = state.route.length < 2;
+  const step = undo.undo();
+  if (!step) return;
+  const { next, ...rest } = step;
+  Object.assign(state, rest);
+  if (state.flight) state.flight.next = Math.max(1, Math.min(next ?? state.flight.next, state.route.length - 1));
+  autoWaiting = false;
+  if (empty && state.route.length > 2) placing = false; // gelöschte Route ist wieder da
+  routeChanged();
+  if (state.route.length && !state.route.some((p) => map.getBounds().contains(p))) fitRoute();
+};
+$('list').addEventListener('focusout', () => undo.settle());
+// Über der Quellenangabe, die je nach Karte mehrere Zeilen hat
+new ResizeObserver(([e]) => { $('planbtns').style.bottom = `${Math.ceil(e.target.offsetHeight) + 8}px`; }).observe(map.attributionControl.getContainer());
 
 // ---------- Zwischenpunkte: „+“ auf jedem Abschnitt, antippen oder an die gewünschte Stelle ziehen ----------
 const addIcon = divIcon('<div class="insert"><i>+</i></div>', '', [44, 44]);
@@ -650,12 +680,11 @@ function buildAddMarks() {
 function placeLabels() {
   const shared = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
   const size = map.getSize();
-  const btns = $('mapbtns');
   const at = state.route.map((p) => map.latLngToContainerPoint(p));
   const busy = at.map(({ x, y }) => [x - 15, y - 15, x + 15, y + 15]);
   for (const m of addMarks) if (map.hasLayer(m)) { const { x, y } = map.latLngToContainerPoint(m.getLatLng()); busy.push([x - 14, y - 14, x + 14, y + 14]); }
   const dots = busy.length; // Punkte und „+“ zu verdecken wiegt schwerer als Schilder
-  busy.push([btns.offsetLeft, btns.offsetTop, btns.offsetLeft + btns.offsetWidth, btns.offsetTop + btns.offsetHeight]);
+  busy.push(...keyRects());
   const labels = wpMarks.map((m) => m.getElement()?.querySelector('.wp span'));
   const sizes = labels.map((el) => el && [el.offsetWidth, el.offsetHeight]);
   labels.forEach((el, i) => {
@@ -679,13 +708,12 @@ function placeAddMarks() {
   if (inserting || !addMarks.length) return;
   const at = state.route.map((p) => map.latLngToContainerPoint(p));
   const view = L.bounds([16, 16], map.getSize().subtract([16, 16]));
-  const btns = $('mapbtns');
-  const keys = L.bounds([btns.offsetLeft - 14, btns.offsetTop - 14], [btns.offsetLeft + btns.offsetWidth + 14, btns.offsetTop + btns.offsetHeight + 14]);
+  const keys = keyRects().map(([l, t, r, b]) => L.bounds([l - 14, t - 14], [r + 14, b + 14]));
   const taken = [];
   addMarks.forEach((m, k) => {
     const seen = L.LineUtil.clipSegment(at[k], at[k + 1], view);
     const spot = seen && [0.5, 0.58, 0.42, 0.66, 0.34, 0.74, 0.26].map((t) => seen[0].add(seen[1].subtract(seen[0]).multiplyBy(t)))
-      .find((s) => !keys.contains(s) && !at.some((w) => w.distanceTo(s) < 22) && !taken.some((w) => w.distanceTo(s) < 28));
+      .find((s) => !keys.some((k) => k.contains(s)) && !at.some((w) => w.distanceTo(s) < 22) && !taken.some((w) => w.distanceTo(s) < 28));
     if (!spot) { m.remove(); return; }
     taken.push(spot);
     m.setLatLng(map.containerPointToLatLng(spot)).addTo(map);
@@ -775,7 +803,6 @@ function climbRow(p) {
 // ---------- Aufdrehen berechnen ----------
 // Wofür das Ergebnis gilt: ändert sich davon etwas, ist es veraltet
 const autoKey = () => JSON.stringify([state.route.map((p) => [p.lat, p.lng, p.climbTo ?? 0]), startAltitude(), state.ratio, state.safety]);
-let autoUndo = null;     // Route vor der letzten Berechnung
 let autoWaiting = false; // gedrückt, aber Geländedaten fehlen noch
 
 function runAuto() {
@@ -784,19 +811,11 @@ function runAuto() {
     ? planClimbs({ route: state.route, startAlt, ratio: state.ratio, safety: state.safety, ground }) : null;
   autoWaiting = !result;
   if (!result) { update(); return; }
-  const before = { route: state.route, auto: state.auto };
   state.route = result.route;
   state.auto = { key: autoKey(), count: result.count, gain: result.gain };
-  autoUndo = { ...before, key: state.auto.key };
   routeChanged();
 }
 $('auto').onclick = runAuto;
-$('autoundo').onclick = () => {
-  state.route = autoUndo.route;
-  state.auto = autoUndo.auto;
-  autoUndo = null;
-  routeChanged();
-};
 
 function renderAuto() {
   $('autobox').hidden = state.route.length < 2 || Boolean(state.flight);
@@ -811,7 +830,6 @@ function renderAuto() {
   const { count, gain } = state.auto;
   $('autoinfo').textContent = old ? '! Geändert: bitte neu berechnen' : count ? `✓ ${count}× aufdrehen, zusammen ${metres(gain)}` : '✓ Reicht ohne Aufdrehen';
   $('autoinfo').className = old ? 'old' : '';
-  $('autoundo').hidden = old || autoUndo?.key !== state.auto.key;
 }
 
 // ---------- Berechnen ----------
@@ -991,7 +1009,13 @@ function render() {
   const total = plan?.total ?? 0;
   const climbs = plan ? plan.arrivals.reduce((sum, a) => sum + a.gain, 0) : 0;
   $('openroutes').textContent = route.length ? 'Route sichern oder öffnen' : 'Gesicherte Route öffnen oder importieren';
-  $('planhint').textContent = route.length === 0 ? 'Tippe auf die Karte, um den Startplatz zu setzen.'
+  $('placing').setAttribute('aria-pressed', placing);
+  $('placing').querySelector('b').textContent = placing ? 'an' : 'aus';
+  $('undo').hidden = !undo.size;
+  $('taphint').hidden = placing && route.length < 2;
+  $('taphint').textContent = placing ? 'Ein Tipp auf die Karte setzt einen Punkt.' : 'Ein Tipp auf einen Luftraum zeigt seine Höhen.';
+  $('planhint').textContent = route.length < 2 && !placing ? 'Schalte „Punkte setzen“ ein, um die Route anzulegen.'
+    : route.length === 0 ? 'Tippe auf die Karte, um den Startplatz zu setzen.'
     : route.length === 1 ? 'Tippe weiter, um Wegpunkte anzuhängen. Zum Verschieben Punkt ziehen.'
       : `${route.length - 1} ${route.length === 2 ? 'Wegpunkt' : 'Wegpunkte'}${plan ? `, Höhenverlust ${metres(total / state.ratio)}` : ''}${climbs > 0 ? `, aufdrehen ${metres(climbs)}` : ''}`;
   $('planhead').hidden = !route.length;
@@ -1468,7 +1492,7 @@ bind('set-airmax', (v) => { state.airmax = Math.min(TOP_AIR, v); placeAir(); });
 $('set-air').onchange = () => { state.over = { ...state.over, air: $('set-air').checked }; save(); setOverlays(); };
 $('set-airwarn').onchange = () => { state.airwarn = $('set-airwarn').checked; save(); update(); };
 $('set-airfly').onchange = () => { state.airfly = $('set-airfly').checked; save(); update(); };
-$('airwarn').onclick = () => { renderAirList(); $('airlist').showModal(); $('airlist').scrollTop = 0; };
+$('airwarn').onclick = () => { setPlacing(false); renderAirList(); $('airlist').showModal(); $('airlist').scrollTop = 0; };
 $('set-offset').onchange = () => { state.showOffset = $('set-offset').checked; save(); update(); };
 
 // ---------- Routen sichern und importieren ----------
@@ -1519,8 +1543,8 @@ function openRoute(r) {
   if (r.ratio !== null) state.ratio = r.ratio;
   state.routeName = r.name;
   state.auto = null;
-  autoUndo = null;
   autoWaiting = false;
+  placing = false;
   simD = 0;
   routeChanged();
   fitRoute();

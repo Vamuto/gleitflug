@@ -4,7 +4,7 @@ import { DEMO_ROUTE, demoFixes } from './demo.js';
 import * as windView from './wind.js';
 import { clean, fileName, freeName, fromGpx, sameRoute, toGpx } from './routes.js';
 import { LINKED, windStore } from './wind-sources.js';
-import { KINDS, around, check, column, covered, limits, inside as contains, unpack } from './airspace.js';
+import { KINDS, around, check, column, covered, limits, widen, inside as contains, unpack } from './airspace.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -119,7 +119,7 @@ const airDraw = L.svg({ pane: 'air', padding: 0.3 });
 const AIR_COLOR = { CTR: '#c01f1f', R: '#c01f1f', CD: '#3b3fb5', Q: '#955600', TMZ: '#46555f', RMZ: '#46555f' };
 const airStyle = (a, strong) => ({ pane: 'air', renderer: airDraw, interactive: false, color: AIR_COLOR[a.kind], weight: strong ? 4 : 2, opacity: 0.9, dashArray: a.when ? '7 5' : null, fillOpacity: strong ? 0.22 : a.kind === 'CTR' || a.kind === 'R' ? 0.1 : 0.05 });
 const airMarks = new Map();
-const NO_AIR = { hits: [], gap: 0, zones: null };
+const NO_AIR = { hits: [], gap: 0, zones: null, points: [] };
 let airHits = NO_AIR; // Ergebnis für die geplante Route
 let airLive = NO_AIR; // im Flug: ab der eigenen Position
 const airShort = (v) => (v.g === 0 ? 'Boden' : v.m !== undefined ? num(v.m) : v.f !== undefined ? `FL ${flightLevel(v.f)}` : `${num(v.g)} ü. Gr.`);
@@ -269,7 +269,7 @@ function renderAirList() {
     const [title, what, more] = b.children;
     title.textContent = h.a.name;
     what.textContent = h.near ? `Nur ${metres(Math.max(0, -h.over))} unter der Untergrenze` : `${h.a.when ? `${h.a.soft ? 'Zeitweise gesperrt' : 'Aktiv'} ${h.a.when}. ` : ''}${Number.isFinite(h.over) ? `Bis ${metres(h.over)} über der Untergrenze` : 'Beginnt am Boden'}`;
-    more.textContent = `${KINDS[h.a.kind]}, ${airLimit(h.a.lo)} bis ${airLimit(h.a.hi)}. Auf der Route von ${km(h.from)} bis ${km(h.to)}, ab Abschnitt zu ${nameOf(h.leg)}`;
+    more.textContent = `${KINDS[h.a.kind]}, ${airLimit(h.a.lo)} bis ${airLimit(h.a.hi)}. ${h.climb ? `Beginnt beim Aufdrehen auf ${metres(h.climb)} an ${nameOf(h.leg)}, auf der Route bei ${km(h.from)}` : `Auf der Route von ${km(h.from)} bis ${km(h.to)}, ab Abschnitt zu ${nameOf(h.leg)}`}`;
     b.onclick = () => { $('airlist').close(); follow = false; map.setView(h, Math.max(map.getZoom(), 12)); };
     return b;
   }), ...(airHits.gap > 500 ? [note(`Für ${km(airHits.gap)} der Route gibt es hier keine Luftraumdaten. Enthalten sind Deutschland, Österreich und die Schweiz.`)] : []));
@@ -693,6 +693,7 @@ function placeAddMarks() {
     m.getElement().setAttribute('aria-label', `Punkt zwischen ${nameOf(k)} und ${nameOf(k + 1)} einfügen`);
   });
 }
+map.on('zoomend', () => { if (state.route.length > 1) update(); }); // Mindestlänge kurzer Verletzungen hängt am Maßstab
 map.on('moveend resize', () => { placeAddMarks(); placeLabels(); placeSites(); placeAir(); setWind(); });
 
 function buildList() {
@@ -894,6 +895,7 @@ function update() {
 // ---------- Anzeigen ----------
 const aglText = (a) => (a.agl === null ? '' : a.agl < 0 ? `${metres(-a.agl)} unter Grund` : `${metres(a.agl)} über Grund`);
 
+const perPixel = () => (40075016 * Math.cos((map.getCenter().lat * Math.PI) / 180)) / (256 * 2 ** map.getZoom()); // Meter
 function render() {
   const { route } = state;
   const flying = mode === 'fly' && state.flight;
@@ -904,11 +906,15 @@ function render() {
     const li = $('list').children[i];
     const passed = Boolean(flying && i < next);
     let a = null;
+    const airAt = (flying ? airLive.points[i - next + 1] : airHits.points[i]) ?? {};
+    const airLevel = passed ? '' : [airAt.in, airAt.out].find((l) => l === 'bad') ?? airAt.in ?? airAt.out ?? '';
+    const lock = (l) => (l ? ` <b class="lock" data-level="${l}" aria-label="${l === 'bad' ? 'im Luftraum' : 'zeitweise gesperrt'}">✕</b>` : '');
     if (flying) a = passed ? null : live?.arrivals[i - next];
     else if (i > 0) a = plan?.arrivals[i - 1];
     let alt = flying ? a?.alt : i === 0 ? startAltitude() : a?.alt;
     if (a?.status === 'blocked' && a.agl !== null && a.agl < 0) alt = null; // hinter dem Hindernis und unter Grund: Zahl wäre sinnlos
     li.dataset.status = a?.status ?? '';
+    li.dataset.air = airLevel;
     li.hidden = passed;
     const leg = i ? `+${km(distance(route[i - 1], p))}` : '';
     li.querySelector('.who small').textContent = flying && a ? `noch ${km(a.d)}` : i ? leg : 'Startplatz';
@@ -930,13 +936,15 @@ function render() {
       const need = short ? required(p, q, { ratio: state.ratio, safety: state.safety, ground }) : null;
       info.textContent = need !== null && need > out.start ? `! Bis ${nameOf(i + 1)} nötig: ${metres(Math.ceil(need / 10) * 10)}`
         : out && !climbing ? `Ohne Wirkung: Ankunft schon auf ${metres(out.start)}` : '';
-      info.className = short ? 'short' : '';
+      const wall = climbing && !airAt.in && airAt.out ? `Ab ${metres(airAt.lo)} ${airAt.out === 'soft' ? 'zeitweise gesperrt' : 'Luftraum'}: ${airAt.a.name}` : '';
+      if (wall) info.textContent = `${info.textContent ? `${info.textContent}. ` : '! '}${wall}`;
+      info.className = short || wall ? 'short' : '';
     }
     wpMarks[i].setLatLng(p);
     const known = !passed && alt !== null && alt !== undefined;
-    const label = climbing ? `<span class="two"><em class="out">${OUT}${metres(out.start)}</em>${known ? `<em>${i ? IN : ''}${metres(alt)} ${icon}</em>` : ''}</span>`
+    const label = climbing ? `<span class="two"><em class="out">${OUT}${metres(out.start)}${lock(airAt.out)}</em>${known ? `<em>${i ? IN : ''}${metres(alt)} ${icon}</em>` : ''}</span>`
       : known ? `<span>${icon} ${metres(alt)}</span>` : '';
-    const html = `<div class="wp${passed ? ' passed' : ''}"><i>${i || 'S'}</i>${label}</div>`;
+    const html = `<div class="wp${passed ? ' passed' : ''}" data-air="${airLevel}"><i>${i || 'S'}</i>${label}</div>`;
     if (wpMarks[i].lastHtml !== html) { wpMarks[i].lastHtml = html; wpMarks[i].setIcon(divIcon(html)); }
     wpMarks[i].getElement()?.setAttribute('aria-label', nameOf(i));
   });
@@ -951,7 +959,8 @@ function render() {
   const parts = { none: [], ok: [], soft: [], bad: [], lost: [] };
   const zones = (flying ? airLive : airHits).zones;
   if (active) {
-    for (const z of zones ?? [{ from: 0, to: active.total, level: 'none' }]) {
+    const px = perPixel();
+    for (const z of zones ? widen(zones, [0, ...active.arrivals.map((a) => a.d)], active.total, 16 * px, 17 * px) : [{ from: 0, to: active.total, level: 'none' }]) {
       let at = z.from;
       for (const g of active.gaps) {
         if (g.to <= at || g.from >= z.to) continue;
@@ -1132,8 +1141,9 @@ function chart(path, cursor, firstIndex, zones) {
     if (x(a.d) - lastX > 16) { s += `<text x="${x(a.d)}" y="${t - 6}" text-anchor="middle">${firstIndex + i}</text>`; lastX = x(a.d); }
   });
   let stretch = [];
+  const wide = zones && widen(zones, [], path.total, (6 * path.total) / (W - l - r)); // mindestens 6 Pixel
   const draw = () => {
-    for (const z of stretch.length > 1 ? zones ?? [{ from: 0, to: path.total, level: 'none' }] : []) {
+    for (const z of stretch.length > 1 ? wide ?? [{ from: 0, to: path.total, level: 'none' }] : []) {
       const part = stretch.filter((q) => q.d >= z.from - 0.01 && q.d <= z.to + 0.01).map((q) => pt(q.d, q.alt)).join(' ');
       s += `<polyline points="${part}" fill="none" stroke="#12202e" stroke-width="5"/><polyline points="${part}" fill="none" stroke="${ZONE[z.level][0]}" stroke-width="3"/>`;
     }

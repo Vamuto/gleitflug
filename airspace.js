@@ -111,6 +111,8 @@ export function around(data, p, ground = () => null, range = 50000) {
  *   over = größte Eindringtiefe ab Untergrenze in m (Infinity ab Boden), near = nur knapp darunter vorbei
  * gap: Meter der Route ohne Luftraumdaten
  * zones: Route lückenlos in Stücken {from, to, level}: ok frei | soft zeitweise gesperrt | bad im Luftraum | none ohne Daten
+ * points: je Punkt der route {in, out, lo, a}: Stufe bei Ankunft und Abflug (undefined = frei), dazu der Luftraum und seine Untergrenze
+ * hits[].climb: Abflughöhe, wenn die Verletzung mit dem Aufdrehen am Punkt leg beginnt
  */
 export function check(data, route, path, margin = 100) {
   const spots = [];
@@ -123,7 +125,7 @@ export function check(data, route, path, margin = 100) {
     const alt = s.ground !== null ? Math.max(s.alt, s.ground) : s.alt;
     // Beim Aufdrehen zwei Werte am selben Ort: die ganze Spanne dazwischen zählt
     const climb = prev && Math.abs(s.d - prev.d) < 0.01;
-    spots.push({ ...at, d: s.d, leg, ground: s.ground, lo: climb ? Math.min(prev.alt, alt) : alt, hi: climb ? Math.max(prev.alt, alt) : alt });
+    spots.push({ ...at, d: s.d, leg, climb: Boolean(climb), ground: s.ground, lo: climb ? Math.min(prev.alt, alt) : alt, hi: climb ? Math.max(prev.alt, alt) : alt });
     prev = { d: s.d, alt };
   }
   const box = boxOf(spots);
@@ -136,10 +138,11 @@ export function check(data, route, path, margin = 100) {
       const { lo, hi } = limits(a, s.ground);
       if (s.lo > hi || s.hi < lo - margin) continue;
       const real = s.hi >= lo;
-      if (real && s.level !== 'bad') s.level = a.soft ? 'soft' : 'bad';
+      if (real && s.level !== 'bad' && !(a.soft && s.level)) Object.assign(s, { level: a.soft ? 'soft' : 'bad', a, limit: lo });
       let h = real ? hit : near;
       if (!h) {
-        h = { a, from: s.d, to: s.d, leg: s.leg, lat: s.lat, lng: s.lng, over: -Infinity, near: !real };
+        h = { a, from: s.d, to: s.d, leg: s.leg, lat: s.lat, lng: s.lng, over: -Infinity, near: !real, climb: real && s.climb ? s.hi : null };
+        if (s.climb && s.d < 0.01) h.leg = 0;
         if (real) hit = h; else near = h;
       }
       h.to = s.d;
@@ -164,7 +167,33 @@ export function check(data, route, path, margin = 100) {
     const level = ['bad', 'soft'].find((l) => p.level === l || s.level === l) ?? (s.none ? 'none' : 'ok');
     if (zones.at(-1)?.level === level) zones.at(-1).to = s.d; else zones.push({ from: p.d, to: s.d, level });
   }
-  return { hits: hits.sort((x, y) => x.near - y.near || x.a.soft - y.a.soft || x.from - y.from), gap, zones };
+  const points = route.map((_, i) => {
+    const d = i ? path.arrivals[i - 1].d : 0;
+    const here = spots.filter((s) => Math.abs(s.d - d) < 0.01);
+    const arrive = here.find((s) => !s.climb), leave = here.find((s) => s.climb);
+    const spot = [arrive, leave].find((s) => s?.level === 'bad') ?? [arrive, leave].find((s) => s?.level);
+    return { in: arrive?.level, out: leave?.level, a: spot?.a, lo: spot?.limit };
+  });
+  return { hits: hits.sort((x, y) => x.near - y.near || x.a.soft - y.a.soft || x.from - y.from), gap, zones, points };
+}
+
+/**
+ * Kurze Verletzungen für die Zeichnung auf die sichtbare Länge min (m) bringen; was näher als hide an einem Punkt liegt, verdeckt dessen Kreis.
+ * Gesperrte Stücke stehen danach hinten, damit sie über den freien liegen.
+ */
+export function widen(zones, points, total, min, hide = 0) {
+  const red = (z) => z.level === 'bad' || z.level === 'soft';
+  const out = zones.map((z) => {
+    if (!red(z)) return z;
+    let { from, to } = z;
+    const start = points.find((d) => Math.abs(d - from) < hide), end = points.find((d) => Math.abs(d - to) < hide);
+    if (start !== undefined) to = Math.max(to, start + hide + min);
+    else if (end !== undefined) from = Math.min(from, end - hide - min);
+    else if (to - from < min) { const more = (min - to + from) / 2; from -= more; to += more; }
+    return { ...z, from: Math.max(0, from), to: Math.min(total, to) };
+  });
+  const order = { none: 0, ok: 0, soft: 1, bad: 2 };
+  return out.sort((x, y) => order[x.level] - order[y.level] || x.from - y.from);
 }
 
 /**

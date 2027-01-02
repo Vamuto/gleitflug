@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { around, check, column, covered, edge, inside, limits, unpack } from '../airspace.js';
+import { around, check, column, covered, widen, edge, inside, limits, unpack } from '../airspace.js';
 import { glidePath } from '../glide.js';
 
 // Quadrat 47,0–47,1 N / 11,0–11,1 O
@@ -150,4 +150,25 @@ test('Höhenschnitt: fliegbare und gesperrte Bänder lückenlos vom Boden bis ob
   assert.deepEqual(show(make({ t: 'nach NOTAM', lo: { g: 300 }, hi: { m: 2000 } }), 600), ['600-900 ok', '900-2000 soft', '2000-4000 ok']);
   assert.deepEqual(show(make({ t: 'nach NOTAM', lo: { g: 0 }, hi: { m: 2000 } }, { k: 'CTR', lo: { m: 1000 }, hi: { m: 1500 } }), 600), ['600-1000 soft', '1000-1500 bad', '1500-2000 soft', '2000-4000 ok']);
   assert.deepEqual(show(make({ lo: { m: 100 }, hi: { m: 400 } }), 600), ['600-4000 ok']);
+});
+
+test('kurze Verletzung nach dem Aufdrehen: am Wegpunkt gemeldet und auf der Karte sichtbar', () => {
+  // wie TMZ Innsbruck W: Aufdrehen auf 3390 m, Untergrenze 3353 m
+  const data = make({ k: 'TMZ', lo: { m: 3353 }, hi: { m: 3810 } });
+  const r = [{ lat: 47.05, lng: 11.02 }, { lat: 47.05, lng: 11.05, climbTo: 3390 }, { lat: 47.05, lng: 11.09 }];
+  const path = glidePath({ origin: { ...r[0], alt: 2520 }, points: r.slice(1), ratio: 8, safety: 150, ground: () => 1900 });
+  const { hits, zones, points } = check(data, r, path);
+  const d = path.arrivals[0].d;
+  assert.equal(hits[0].leg, 1);
+  assert.equal(hits[0].climb, 3390);
+  near(hits[0].over, 37, 0.01);
+  assert.deepEqual(points.map((p) => [p.in, p.out]), [[undefined, undefined], [undefined, 'bad'], [undefined, undefined]]);
+  assert.equal(points[1].lo, 3353);
+  assert.deepEqual(zones.map((z) => z.level), ['ok', 'bad', 'ok']);
+  // Kreis verdeckt 500 m: dahinter müssen 400 m rot bleiben
+  const bad = widen(zones, [0, d, path.total], path.total, 400, 500).at(-1);
+  assert.equal(bad.level, 'bad');
+  near(bad.to, d + 900, 0.01);
+  // ohne Punkt in der Nähe zu beiden Seiten, nie über die Route hinaus
+  assert.deepEqual(widen([{ from: 0, to: 1000, level: 'ok' }, { from: 1000, to: 1100, level: 'bad' }], [], 1100, 300).at(-1), { from: 900, to: 1100, level: 'bad' });
 });

@@ -30,6 +30,7 @@
 <div id="sheet">
 <section id="panel">
   <button id="airwarn" role="alert" hidden><span id="a-text"></span><i aria-hidden="true">›</i></button>
+  <div id="zonekey" hidden><span data-z="ok">frei</span><span data-z="bad">im Luftraum</span><span data-z="soft">zeitweise gesperrt</span><span data-z="none">ohne Daten</span><span data-z="lost">unter Gelände</span></div>
   <div class="only-plan">
     <p id="planhint" class="hint"></p>
     <div id="planhead" class="row between">
@@ -127,7 +128,7 @@
     <h3>Lufträume</h3>
     <label>Auf der Karte einblenden <input id="set-air" type="checkbox"></label>
     <label>Nur mit Untergrenze bis <span class="field"><input id="set-airmax" inputmode="numeric"> m</span></label>
-    <label>Warnen, wenn die Route einen Luftraum verletzt <input id="set-airwarn" type="checkbox"></label>
+    <label>Route auf Lufträume prüfen (Farbe und Warnung) <input id="set-airwarn" type="checkbox"></label>
     <label>Im Flug den nächsten Luftraum anzeigen <input id="set-airfly" type="checkbox"></label>
     <h3>Wertung</h3>
     <label>Punkte nach <select id="set-contest"><option value="dhv">DHV-XC</option><option value="xcontest">XContest</option></select></label>

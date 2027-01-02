@@ -110,6 +110,7 @@ export function around(data, p, ground = () => null, range = 50000) {
  * hits: je berührtem Luftraum {a, from, to, leg, lat, lng, over, near}. from/to in m ab Start, leg = Ziel des Abschnitts,
  *   over = größte Eindringtiefe ab Untergrenze in m (Infinity ab Boden), near = nur knapp darunter vorbei
  * gap: Meter der Route ohne Luftraumdaten
+ * zones: Route lückenlos in Stücken {from, to, level}: ok frei | soft zeitweise gesperrt | bad im Luftraum | none ohne Daten
  */
 export function check(data, route, path, margin = 100) {
   const spots = [];
@@ -135,6 +136,7 @@ export function check(data, route, path, margin = 100) {
       const { lo, hi } = limits(a, s.ground);
       if (s.lo > hi || s.hi < lo - margin) continue;
       const real = s.hi >= lo;
+      if (real && s.level !== 'bad') s.level = a.soft ? 'soft' : 'bad';
       let h = real ? hit : near;
       if (!h) {
         h = { a, from: s.d, to: s.d, leg: s.leg, lat: s.lat, lng: s.lng, over: -Infinity, near: !real };
@@ -148,8 +150,40 @@ export function check(data, route, path, margin = 100) {
   let gap = 0;
   for (let i = 1, last = 0; i < spots.length; i++) {
     if (i < spots.length - 1 && spots[i].d - spots[last].d < 1000) continue;
-    if (!covered(data, spots[i])) gap += spots[i].d - spots[last].d;
+    if (!covered(data, spots[i])) {
+      gap += spots[i].d - spots[last].d;
+      for (let k = last + 1; k <= i; k++) spots[k].none = true;
+    }
     last = i;
   }
-  return { hits: hits.sort((x, y) => x.near - y.near || x.a.soft - y.a.soft || x.from - y.from), gap };
+  const zones = [];
+  for (let i = 1; i < spots.length; i++) {
+    const [p, s] = [spots[i - 1], spots[i]];
+    if (s.d - p.d < 0.01) continue;
+    // Zwischen zwei Messpunkten zählt der ungünstigere
+    const level = ['bad', 'soft'].find((l) => p.level === l || s.level === l) ?? (s.none ? 'none' : 'ok');
+    if (zones.at(-1)?.level === level) zones.at(-1).to = s.d; else zones.push({ from: p.d, to: s.d, level });
+  }
+  return { hits: hits.sort((x, y) => x.near - y.near || x.a.soft - y.a.soft || x.from - y.from), gap, zones };
+}
+
+/**
+ * Höhenschnitt an einer Stelle: Stücke {lo, hi, list, level} vom Boden (g, sonst 0 m) bis top, von unten nach oben.
+ * list: Lufträume in diesem Höhenband, level: ok frei | soft nur zeitweise gesperrt | bad gesperrt
+ */
+export function column(data, p, g, top) {
+  const base = g ?? 0;
+  const all = data.list.filter((a) => inside(a, p)).map((a) => ({ a, ...limits(a, g) })).filter((c) => c.hi > base && c.lo < top);
+  // Lücken unter 30 m entstehen durch Rundung und sind nicht fliegbar
+  const cuts = [...new Set([base, top, ...all.flatMap((c) => [c.lo, c.hi])])].filter((v) => v >= base && v <= top).sort((x, y) => x - y);
+  const out = [];
+  for (let i = 1; i < cuts.length; i++) {
+    const [lo, hi] = [cuts[i - 1], cuts[i]];
+    const list = all.filter((c) => c.lo <= lo && c.hi >= hi).map((c) => c.a).sort((x, y) => x.soft - y.soft);
+    const last = out.at(-1);
+    if (last && hi - lo < 30 && hi < top) { last.hi = hi; continue; }
+    if (last && last.list.length === list.length && list.every((a) => last.list.includes(a))) { last.hi = hi; continue; }
+    out.push({ lo, hi, list, level: !list.length ? 'ok' : list[0].soft ? 'soft' : 'bad' });
+  }
+  return out;
 }

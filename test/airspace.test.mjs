@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { around, check, covered, edge, inside, limits, unpack } from '../airspace.js';
+import { around, check, column, covered, edge, inside, limits, unpack } from '../airspace.js';
 import { glidePath } from '../glide.js';
 
 // Quadrat 47,0–47,1 N / 11,0–11,1 O
@@ -122,4 +122,32 @@ test('mitgelieferte Daten: bekannte Lufträume', () => {
   for (const [lat, lng] of [[47.665, 11.524], [47.26, 11.35], [46.8, 8.4], [47.14, 9.52]]) assert.ok(covered(data, { lat, lng }));
   for (const [lat, lng] of [[46.5, 11.35], [45.9, 6.4]]) assert.ok(!covered(data, { lat, lng }));
   for (const a of data.list) assert.ok(a.pts.length >= 3 && Object.keys(a.lo).length && Object.keys(a.hi).length, a.name);
+});
+
+test('Strecke lückenlos eingeteilt: frei, im Luftraum, zeitweise, ohne Daten', () => {
+  const go = (data, from, to) => {
+    const r = [{ lat: 47.05, lng: from }, { lat: 47.05, lng: to }];
+    const path = glidePath({ origin: { ...r[0], alt: 1900 }, points: r.slice(1), ratio: 50, safety: 0, ground: () => 500 });
+    const { zones } = check(data, r, path);
+    assert.equal(zones[0].from, 0);
+    near(zones.at(-1).to, path.total, 0.01);
+    zones.slice(1).forEach((z, i) => assert.equal(z.from, zones[i].to));
+    return zones.map((z) => z.level).join(' ');
+  };
+  const hard = { k: 'CTR', lo: { g: 0 }, hi: { m: 3000 } };
+  assert.equal(go(make(hard), 10.95, 11.15), 'ok bad ok');
+  assert.equal(go(make({ ...hard, k: 'R', t: 'nach NOTAM' }), 10.95, 11.15), 'ok soft ok');
+  assert.equal(go(make({ ...hard, k: 'R', t: 'nach NOTAM' }, hard), 10.95, 11.15), 'ok bad ok');
+  assert.equal(go(make({ ...hard, lo: { m: 2500 } }), 10.95, 11.15), 'ok');
+  assert.match(go(make(hard), 11.05, 12.2), /^bad ok none$/);
+});
+
+test('Höhenschnitt: fliegbare und gesperrte Bänder lückenlos vom Boden bis oben', () => {
+  const p = { lat: 47.05, lng: 11.05 };
+  const show = (data, g, top = 4000) => column(data, p, g, top).map((s) => `${s.lo}-${s.hi} ${s.level}`);
+  assert.deepEqual(show(make({ lo: { m: 2000 }, hi: { m: 3000 } }), 600), ['600-2000 ok', '2000-3000 bad', '3000-4000 ok']);
+  assert.deepEqual(show(make({ k: 'CTR', lo: { g: 0 }, hi: { m: 2000 } }, { k: 'CD', lo: { m: 2010 }, hi: { m: 5000 } }), 600), ['600-2010 bad', '2010-4000 bad']);
+  assert.deepEqual(show(make({ t: 'nach NOTAM', lo: { g: 300 }, hi: { m: 2000 } }), 600), ['600-900 ok', '900-2000 soft', '2000-4000 ok']);
+  assert.deepEqual(show(make({ t: 'nach NOTAM', lo: { g: 0 }, hi: { m: 2000 } }, { k: 'CTR', lo: { m: 1000 }, hi: { m: 1500 } }), 600), ['600-1000 soft', '1000-1500 bad', '1500-2000 soft', '2000-4000 ok']);
+  assert.deepEqual(show(make({ lo: { m: 100 }, hi: { m: 400 } }), 600), ['600-4000 ok']);
 });

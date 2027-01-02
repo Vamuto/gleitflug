@@ -4,7 +4,7 @@ import { DEMO_ROUTE, demoFixes } from './demo.js';
 import * as windView from './wind.js';
 import { clean, fileName, freeName, fromGpx, sameRoute, toGpx } from './routes.js';
 import { LINKED, windStore } from './wind-sources.js';
-import { KINDS, around, check, covered, inside as contains, unpack } from './airspace.js';
+import { KINDS, around, check, column, covered, limits, inside as contains, unpack } from './airspace.js';
 import { ground, preload, onTerrain, terrainFailed } from './terrain.js';
 
 const $ = (id) => document.getElementById(id);
@@ -119,7 +119,9 @@ const airDraw = L.svg({ pane: 'air', padding: 0.3 });
 const AIR_COLOR = { CTR: '#c01f1f', R: '#c01f1f', CD: '#3b3fb5', Q: '#955600', TMZ: '#46555f', RMZ: '#46555f' };
 const airStyle = (a, strong) => ({ pane: 'air', renderer: airDraw, interactive: false, color: AIR_COLOR[a.kind], weight: strong ? 4 : 2, opacity: 0.9, dashArray: a.when ? '7 5' : null, fillOpacity: strong ? 0.22 : a.kind === 'CTR' || a.kind === 'R' ? 0.1 : 0.05 });
 const airMarks = new Map();
-let airHits = { hits: [], gap: 0 }; // Ergebnis für die geplante Route
+const NO_AIR = { hits: [], gap: 0, zones: null };
+let airHits = NO_AIR; // Ergebnis für die geplante Route
+let airLive = NO_AIR; // im Flug: ab der eigenen Position
 const airShort = (v) => (v.g === 0 ? 'Boden' : v.m !== undefined ? num(v.m) : v.f !== undefined ? `FL ${flightLevel(v.f)}` : `${num(v.g)} ü. Gr.`);
 const flightLevel = (m) => Math.round(m / 30.48 / 5) * 5;
 function airLimit(v) {
@@ -154,20 +156,79 @@ function placeAir() {
     if (!free) continue;
     used.push(free);
     const html = `<div class="airtag" style="--c:${AIR_COLOR[a.kind]}"><b>${a.kind === 'CD' ? a.cls : a.kind}${a.when ? ' ◷' : ''}</b>${airShort(a.lo)}–${airShort(a.hi)}</div>`;
-    mark.label = L.marker(map.containerPointToLatLng(free), { icon: L.divIcon({ html, className: '', iconSize: [0, 0] }), zIndexOffset: -2500, alt: a.name }).on('click', () => openAir(a)).addTo(map);
+    mark.label = L.marker(map.containerPointToLatLng(free), { icon: L.divIcon({ html, className: '', iconSize: [0, 0] }), zIndexOffset: -2500, alt: a.name }).on('click', () => openAir(a, mark.label.getLatLng())).addTo(map);
   }
 }
-function openAir(a) {
+// Antippen der Fläche: unterster sichtbarer Luftraum an dieser Stelle
+function openAirAt(p) {
+  const a = [...airMarks.keys()].filter((q) => contains(q, p)).sort((x, y) => limits(x, ground(p)).lo - limits(y, ground(p)).lo)[0];
+  if (a) openAir(a, p);
+}
+let airShown = null; // offenes Fenster {a, at}, wird nach dem Laden des Geländes neu gezeichnet
+function openAir(a, at) {
   const box = $('sitebox');
   box.replaceChildren();
   const add = (tag, text, className = '') => { const el = document.createElement(tag); el.textContent = text; el.className = className; box.append(el); };
   add('h2', a.name);
   add('p', `${KINDS[a.kind]}${a.cls && a.kind !== 'CD' ? `, Klasse ${a.cls}` : ''}`);
-  add('p', `Von: ${airLimit(a.lo)}`);
-  add('p', `Bis: ${airLimit(a.hi)}`);
+  const fig = document.createElement('div');
+  fig.id = 'aircol';
+  box.append(fig);
+  add('p', '', 'free');
+  add('p', `Grenzen: ${airLimit(a.lo)} bis ${airLimit(a.hi)}`);
   if (a.when) add('p', `Aktiv ${a.when}. Im Zweifel als aktiv ansehen.`, 'warn');
-  add('small', airStand());
+  add('small', `Das Diagramm gilt für die angetippte Stelle. ${airStand()}`);
   $('site').showModal();
+  airShown = { a, at };
+  drawColumn();
+}
+$('site').addEventListener('close', () => { airShown = null; });
+
+// Höhendiagramm: was an dieser Stelle mit dem Gleitschirm frei ist
+const LEVEL = { ok: '✓ Fliegbar', soft: '! Zeitweise gesperrt', bad: '✕ Gesperrt', none: '? Keine Daten' };
+function drawColumn() {
+  const { a, at } = airShown;
+  const g = ground(at);
+  const own = limits(a, g);
+  const base = g ?? 0;
+  const top = Math.ceil(Math.min(TOP_AIR, Math.max(base + 1500, Number.isFinite(own.hi) ? own.hi + 500 : 0, Number.isFinite(own.lo) ? own.lo + 800 : 0)) / 100) * 100;
+  const round = (v) => num(Math.round(v));
+  const known = covered(air, at);
+  const parts = column(air, at, g, top).map((s) => (s.level === 'ok' && !known ? { ...s, level: 'none' } : s));
+  const free = parts.filter((p) => p.level === 'ok').map((p) => (p.hi === top ? `ab ${round(p.lo)} m` : `${round(p.lo)} bis ${round(p.hi)} m`));
+  $('sitebox').querySelector('.free').textContent = `${!known ? 'Hier fehlen Luftraumdaten, deshalb keine Aussage zum freien Bereich.'
+    : free.length ? `Hier ohne Freigabe fliegbar: ${free.join(' und ')}.` : 'Hier ohne Freigabe nicht fliegbar.'}${g !== null && own.hi <= g ? ` Das Gelände liegt hier über ${a.name}.` : ''}`;
+  const box = $('aircol'), W = box.clientWidth, ROW = 40, l = 50, bar = 62, t = 10, b = 30;
+  const H = Math.max(230, parts.length * ROW + t + b);
+  const y = (v) => t + (1 - (v - base) / (top - base)) * (H - t - b);
+  // Beschriftungen neben ihr Band, bei schmalen Bändern auseinandergerückt
+  const mid = parts.map((s) => (y(s.lo) + y(s.hi)) / 2);
+  const at2 = mid.map((v) => Math.min(H - b - ROW / 2, Math.max(t + ROW / 2, v)));
+  for (let i = 1; i < at2.length; i++) at2[i] = Math.min(at2[i], at2[i - 1] - ROW);
+  for (let i = at2.length - 1; i >= 0; i--) at2[i] = Math.max(at2[i], t + ROW / 2 + (at2.length - 1 - i) * ROW);
+  let s = '', text = '', lastY = Infinity;
+  const tick = (v) => { if (lastY - y(v) < 14) return; lastY = y(v); s += `<text x="${l - 6}" y="${y(v) + 4}" text-anchor="end">${round(v)}</text>`; };
+  s += `<rect x="${l}" y="${H - b}" width="${bar}" height="${b - 12}" fill="#b9b3a4"/><text x="${l + bar + 16}" y="${H - b + 15}">${g === null ? 'Geländehöhe unbekannt' : `Gelände ${round(g)} m`}</text>`;
+  parts.forEach((p, i) => {
+    const mine = p.list.includes(a), h = Math.max(1, y(p.lo) - y(p.hi) - 2);
+    s += `<rect class="lv-${p.level}" x="${l}" y="${y(p.hi) + 1}" width="${bar}" height="${h}"/>`;
+    if (mine) s += `<rect x="${l + 1.5}" y="${y(p.hi) + 2.5}" width="${bar - 3}" height="${Math.max(1, h - 3)}" fill="none" stroke="#12202e" stroke-width="3"/>`;
+    s += `<path d="M${l + bar + 1} ${mid[i]}L${l + bar + 12} ${at2[i]}" stroke="#54636f" fill="none"/>`;
+    tick(p.lo);
+  });
+  tick(top);
+  box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${s}</svg>`;
+  parts.forEach((p, i) => {
+    const el = document.createElement('div');
+    el.style.cssText = `left:${l + bar + 16}px;top:${at2[i]}px`;
+    el.append(document.createElement('b'), document.createElement('span'));
+    el.firstChild.textContent = LEVEL[p.level];
+    const range = `${round(p.lo)}–${round(p.hi)} m`;
+    el.lastChild.textContent = p.list.length ? `${p.list.includes(a) ? a.name : p.list[0].name}${p.list.length > 1 ? ` +${p.list.length - 1}` : ''}` : range;
+    el.setAttribute('aria-label', `${LEVEL[p.level].slice(2)}: ${range}${p.list.length ? `, ${p.list.map((q) => q.name).join(', ')}` : ''}`);
+    el.setAttribute('role', 'text');
+    box.append(el);
+  });
 }
 const day = (iso) => iso.split('-').reverse().map(Number).join('.');
 const airOld = () => air && new Date().toISOString().slice(0, 10) >= air.until;
@@ -176,10 +237,11 @@ const airStand = () => (!air ? 'Luftraumdaten sind nicht geladen.' : `${airOld()
 // Warnung zur geplanten Route
 let airKey = '';
 function checkAir() {
+  airLive = air && live && state.airwarn ? check(air, [fix, ...state.route.slice(nextIndex())], live) : NO_AIR;
   const key = !air || !plan || !state.airwarn ? '' : JSON.stringify([state.route.map((p) => [p.lat, p.lng, p.climbTo]), state.ratio, plan.samples[0].alt, plan.samples.reduce((n, s) => n + (s.ground === null), 0)]);
   if (key === airKey) return;
   airKey = key;
-  airHits = key ? check(air, state.route, plan) : { hits: [], gap: 0 };
+  airHits = key ? check(air, state.route, plan) : NO_AIR;
   placeAir();
 }
 function renderAirWarn(flying) {
@@ -505,9 +567,11 @@ function setLayer() {
 new ResizeObserver(() => { map.invalidateSize({ pan: false }); if (follow && fix) map.panTo(fix, { animate: false }); }).observe($('stage'));
 
 const line = (opt) => L.polyline([], { interactive: false, ...opt }).addTo(map);
-const casing = line({ color: '#fff', weight: 8, opacity: 0.85 });
-const reach = line({ color: '#b3127f', weight: 4 });
-const unreach = line({ color: '#c01f1f', weight: 4, dashArray: '3 9' });
+const casing = line({ color: '#12202e', weight: 9, opacity: 0.9 });
+// Strecke nach Luftraum: frei, zeitweise gesperrt, im Luftraum, ungeprüft. Rot ist auch breiter, damit es nicht nur an der Farbe hängt
+const ZONE = { none: ['#b3127f', 4], ok: ['#00e03c', 5], soft: ['#ff9d00', 6], bad: ['#ff1a1a', 8] };
+const reach = Object.fromEntries(Object.entries(ZONE).map(([k, [color, weight]]) => [k, line({ color, weight, lineCap: 'butt' })]));
+const unreach = line({ color: '#12202e', weight: 4, dashArray: '3 9' });
 const track = line({ color: '#0a5bd6', weight: 3 });
 // Gewertetes Dreieck: unter der Route, damit rote Warnungen sichtbar bleiben
 const scored = line({ color: '#0b7a3b', weight: 16, opacity: 0.4 }).bringToBack();
@@ -524,8 +588,9 @@ function fitRoute(animate = true) {
   else if (state.route.length) map.setView(state.route[0], 13, { animate });
 }
 
+map.on('contextmenu', (e) => openAirAt(e.latlng)); // langes Drücken, auch beim Planen
 map.on('click', (e) => {
-  if (mode !== 'plan') return;
+  if (mode !== 'plan') { openAirAt(e.latlng); return; }
   state.route.push({ lat: e.latlng.lat, lng: e.latlng.lng, name: '' });
   routeChanged();
   $('panel').scrollTop = $('panel').scrollHeight;
@@ -879,21 +944,31 @@ function render() {
   placeAddMarks();
   placeLabels();
 
-  // Routenlinie: ab der Geländeberührung rot gestrichelt
+  // Routenlinie: Farbe nach Luftraum, ab der Geländeberührung gestrichelt
   const active = flying ? live : plan;
   const pts = flying && fix ? [fix, ...route.slice(next)] : route;
   casing.setLatLngs(route.length > 1 ? pts : []);
-  const parts = { ok: [], lost: [] };
+  const parts = { none: [], ok: [], soft: [], bad: [], lost: [] };
+  const zones = (flying ? airLive : airHits).zones;
   if (active) {
-    let at = 0;
-    for (const g of active.gaps) {
-      parts.ok.push(section(pts, at, g.from));
-      parts.lost.push(section(pts, g.from, g.to));
-      at = g.to;
+    for (const z of zones ?? [{ from: 0, to: active.total, level: 'none' }]) {
+      let at = z.from;
+      for (const g of active.gaps) {
+        if (g.to <= at || g.from >= z.to) continue;
+        if (g.from > at) parts[z.level].push(section(pts, at, g.from));
+        // Nicht fliegbare Stücke nie grün; ein Luftraum bleibt auch dort sichtbar
+        if (z.level === 'bad' || z.level === 'soft') parts[z.level].push(section(pts, Math.max(at, g.from), Math.min(z.to, g.to)));
+        at = Math.min(z.to, g.to);
+      }
+      if (at < z.to) parts[z.level].push(section(pts, at, z.to));
     }
-    parts.ok.push(section(pts, at, active.total));
-  } else if (route.length > 1) parts.ok.push(pts);
-  reach.setLatLngs(parts.ok);
+    for (const g of active.gaps) parts.lost.push(section(pts, g.from, g.to));
+  } else if (route.length > 1) parts.none.push(pts);
+  for (const k of Object.keys(reach)) reach[k].setLatLngs(parts[k]);
+  casing.setStyle({ color: parts.lost.length ? '#fff' : '#12202e' });
+  const has = new Set(zones?.map((z) => z.level));
+  $('zonekey').hidden = flying || mode === 'fly' || !active || !has.size;
+  for (const el of $('zonekey').children) el.hidden = el.dataset.z === 'lost' ? !active?.gaps.length : !has.has(el.dataset.z);
   unreach.setLatLngs(parts.lost);
   hitMarks.clearLayers();
   for (const g of active?.gaps ?? []) L.marker(g, { icon: hitIcon, interactive: false }).addTo(hitMarks);
@@ -957,7 +1032,7 @@ function renderSim() {
   $('play').textContent = playing ? '❚❚' : '▶';
   $('play').setAttribute('aria-label', playing ? 'Pause' : 'Simulation abspielen');
   simMark.setLatLng(p).setIcon(arrowIcon(bearing(state.route[p.leg - 1], state.route[p.leg]), '#12202e')).addTo(map);
-  chart(plan, simD, 1);
+  chart(plan, simD, 1, airHits.zones);
 }
 
 function renderFly(flying, next) {
@@ -1002,7 +1077,7 @@ function renderFly(flying, next) {
   $('f-climb').hidden = !(missing > 0);
   $('f-climb').textContent = missing > 0 ? `↻ Aufdrehen auf ${metres(target)}: noch ${metres(missing)}` : '';
   renderOffset(next);
-  live ? chart(live, 0, next) : $('chart').replaceChildren();
+  live ? chart(live, 0, next, airLive.zones) : $('chart').replaceChildren();
 }
 
 // Abweichung von der geplanten Route: Blick in Flugrichtung, Kreuz = Route, Punkt = eigene Position
@@ -1029,7 +1104,7 @@ function renderOffset(next) {
   $('o-view').innerHTML = `<path d="M-38 0H38M0-24V24" stroke="#b3127f" stroke-width="2"/><circle r="4" fill="#b3127f"/>${up === null ? `<path d="M${x.toFixed(1)}-24V24" stroke="#0a5bd6" stroke-width="5"/>` : `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="7" fill="#0a5bd6" stroke="#fff" stroke-width="2"/>`}`;
 }
 
-function chart(path, cursor, firstIndex) {
+function chart(path, cursor, firstIndex, zones) {
   const box = $('chart');
   box.style.display = '';
   const W = box.clientWidth || $('panel').clientWidth - 34, H = box.clientHeight || 132;
@@ -1057,7 +1132,13 @@ function chart(path, cursor, firstIndex) {
     if (x(a.d) - lastX > 16) { s += `<text x="${x(a.d)}" y="${t - 6}" text-anchor="middle">${firstIndex + i}</text>`; lastX = x(a.d); }
   });
   let stretch = [];
-  const draw = () => { if (stretch.length > 1) s += `<polyline points="${stretch.map((q) => pt(q.d, q.alt)).join(' ')}" fill="none" stroke="#b3127f" stroke-width="2.5" stroke-linecap="round"/>`; stretch = []; };
+  const draw = () => {
+    for (const z of stretch.length > 1 ? zones ?? [{ from: 0, to: path.total, level: 'none' }] : []) {
+      const part = stretch.filter((q) => q.d >= z.from - 0.01 && q.d <= z.to + 0.01).map((q) => pt(q.d, q.alt)).join(' ');
+      s += `<polyline points="${part}" fill="none" stroke="#12202e" stroke-width="5"/><polyline points="${part}" fill="none" stroke="${ZONE[z.level][0]}" stroke-width="3"/>`;
+    }
+    stretch = [];
+  };
   for (const q of path.samples) q.lost ? draw() : stretch.push(q);
   draw();
   for (const g of path.gaps) s += `<circle cx="${x(g.from)}" cy="${y(g.ground)}" r="6" fill="#c01f1f" stroke="#fff" stroke-width="2"/>`;
@@ -1525,6 +1606,7 @@ $('kk7time').onchange = () => { state.kk7time = $('kk7time').value; save(); setO
 // ---------- Start ----------
 let preTimer = 0;
 onTerrain(() => {
+  if (airShown) drawColumn();
   autoWaiting && !state.flight ? runAuto() : update();
   clearTimeout(preTimer);
   preTimer = setTimeout(() => { if (plan) for (let d = 0; d <= plan.total; d += 3000) preload([along(state.route, d)]); }, 1500);

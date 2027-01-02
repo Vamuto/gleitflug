@@ -142,14 +142,34 @@ test('Strecke lückenlos eingeteilt: frei, im Luftraum, zeitweise, ohne Daten', 
   assert.match(go(make(hard), 11.05, 12.2), /^bad ok none$/);
 });
 
-test('Höhenschnitt: fliegbare und gesperrte Bänder lückenlos vom Boden bis oben', () => {
+test('Höhenschnitt: feste Grenzen bleiben gleich, egal wie hoch das Gelände ist', () => {
   const p = { lat: 47.05, lng: 11.05 };
-  const show = (data, g, top = 4000) => column(data, p, g, top).map((s) => `${s.lo}-${s.hi} ${s.level}`);
-  assert.deepEqual(show(make({ lo: { m: 2000 }, hi: { m: 3000 } }), 600), ['600-2000 ok', '2000-3000 bad', '3000-4000 ok']);
-  assert.deepEqual(show(make({ k: 'CTR', lo: { g: 0 }, hi: { m: 2000 } }, { k: 'CD', lo: { m: 2010 }, hi: { m: 5000 } }), 600), ['600-2010 bad', '2010-4000 bad']);
-  assert.deepEqual(show(make({ t: 'nach NOTAM', lo: { g: 300 }, hi: { m: 2000 } }), 600), ['600-900 ok', '900-2000 soft', '2000-4000 ok']);
-  assert.deepEqual(show(make({ t: 'nach NOTAM', lo: { g: 0 }, hi: { m: 2000 } }, { k: 'CTR', lo: { m: 1000 }, hi: { m: 1500 } }), 600), ['600-1000 soft', '1000-1500 bad', '1500-2000 soft', '2000-4000 ok']);
-  assert.deepEqual(show(make({ lo: { m: 100 }, hi: { m: 400 } }), 600), ['600-4000 ok']);
+  const text = (v) => (v === null ? 'oben' : v.g === 0 ? 'Grund' : v.g ? `${v.g} ü.Gr.` : `${v.m}`);
+  const show = (data, g) => column(data, p, g, data.list[0]).parts.map((s) => `${text(s.from)}-${text(s.to)} ${s.level}`);
+  const tmz = make({ k: 'TMZ', lo: { m: 3353, g: 457 }, hi: { f: 3810 } });
+  for (const g of [null, 600, 1460, 3300, 3700]) assert.deepEqual(show(tmz, g), ['Grund-3353 ok', '3353-3810 bad', '3810-oben ok']);
+  const ctr = make({ k: 'CTR', lo: { g: 0 }, hi: { m: 2134 } }, { k: 'CD', lo: { m: 2134 }, hi: { f: 5944 } });
+  for (const g of [null, 580, 2330]) assert.deepEqual(show(ctr, g), ['Grund-2134 bad', '2134-oben bad']);
+  // Rundungslücke ist nicht fliegbar
+  assert.deepEqual(show(make({ k: 'CTR', lo: { g: 0 }, hi: { m: 2000 } }, { k: 'CD', lo: { m: 2010 }, hi: { m: 5000 } }), 600), ['Grund-2010 bad', '2010-oben bad']);
+  // Grenze nur über Grund: relativ beschriftet
+  assert.deepEqual(show(make({ t: 'nach NOTAM', lo: { g: 300 }, hi: { m: 2000 } }), 600), ['Grund-300 ü.Gr. ok', '300 ü.Gr.-2000 soft', '2000-oben ok']);
+  assert.deepEqual(show(make({ lo: { g: 0 }, hi: { g: 300 } }), null), ['Grund-300 ü.Gr. bad', '300 ü.Gr.-oben ok']);
+  assert.deepEqual(show(make({ t: 'nach NOTAM', lo: { g: 0 }, hi: { m: 2000 } }, { k: 'CTR', lo: { m: 1000 }, hi: { m: 1500 } }), 600), ['Grund-1000 soft', '1000-1500 bad', '1500-2000 soft', '2000-oben ok']);
+});
+
+test('Höhenschnitt echter Daten: lückenlos, unterstes Band beginnt am Grund', () => {
+  const data = unpack(JSON.parse(readFileSync(new URL('../airspaces.json', import.meta.url))), '2027-01-02');
+  for (const a of data.list) for (const g of [null, 500, 2500]) {
+    const p = { lat: (a.pts[0].lat + a.pts[1].lat + a.pts[2].lat) / 3, lng: (a.pts[0].lng + a.pts[1].lng + a.pts[2].lng) / 3 };
+    if (!inside(a, p)) continue;
+    const { base, top, parts } = column(data, p, g, a);
+    assert.ok(parts.length && parts[0].lo === base && parts.at(-1).hi === top, a.name);
+    assert.deepEqual(parts[0].from, { g: 0 });
+    parts.slice(1).forEach((s, i) => { assert.equal(s.lo, parts[i].hi); assert.ok(s.from && parts[i].to, a.name); });
+    // Untergrenze nur über Grund: bei 2500 m Gelände gäbe es manche Flachlandgebiete gar nicht
+    if (g !== 2500 || !(a.lo.g > 0) || a.lo.m) assert.ok(parts.some((s) => s.list.includes(a)), `${a.name} fehlt im eigenen Diagramm`);
+  }
 });
 
 test('kurze Verletzung nach dem Aufdrehen: am Wegpunkt gemeldet und auf der Karte sichtbar', () => {

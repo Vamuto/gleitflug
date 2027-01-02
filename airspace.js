@@ -197,22 +197,38 @@ export function widen(zones, points, total, min, hide = 0) {
 }
 
 /**
- * Höhenschnitt an einer Stelle: Stücke {lo, hi, list, level} vom Boden (g, sonst 0 m) bis top, von unten nach oben.
+ * Höhenschnitt an einer Stelle, von unten nach oben: {base, top, parts: [{lo, hi, from, to, list, level}]}.
+ * Feste Grenzen gelten unabhängig vom Gelände; eine zusätzliche Mindesthöhe über Grund bleibt dabei außer Acht.
+ * from/to: Beschriftung, {m} über Meer oder {g} über Grund ({g: 0} = Grund). lo/hi/base/top dienen nur der Zeichnung.
+ * g: Geländehöhe oder null, zählt nur zum Einordnen von Grenzen, die es allein über Grund gibt.
  * list: Lufträume in diesem Höhenband, level: ok frei | soft nur zeitweise gesperrt | bad gesperrt
  */
-export function column(data, p, g, top) {
-  const base = g ?? 0;
-  const all = data.list.filter((a) => inside(a, p)).map((a) => ({ a, ...limits(a, g) })).filter((c) => c.hi > base && c.lo < top);
+export function column(data, p, g, own, ceiling = 6000) {
+  const here = data.list.filter((a) => inside(a, p));
+  const fixed = (v) => v.m ?? v.f;
+  const all = here.flatMap((a) => [a.lo, a.hi]);
+  const lowest = Math.min(...all.map(fixed).filter((v) => v !== undefined));
+  const overGround = all.some((v) => fixed(v) === undefined && v.g > 0);
+  const base = !Number.isFinite(lowest) ? g ?? 0 : overGround && g !== null ? Math.min(g, lowest - 300) : Math.min(Math.max(0, lowest - 1000), lowest - 300);
+  const label = new Map([[base, { g: 0 }]]);
+  const at = (v) => {
+    const h = fixed(v) ?? base + v.g;
+    if (!label.has(h)) label.set(h, fixed(v) === undefined ? { g: v.g } : { m: h });
+    return h;
+  };
+  const spans = here.map((a) => ({ a, lo: at(a.lo), hi: at(a.hi) }));
+  const mine = spans.find((c) => c.a === own);
+  const top = Math.min(Math.max(ceiling, base + 1000), Math.ceil(Math.max(base + 1500, mine ? mine.hi + 500 : 0) / 100) * 100);
   // Lücken unter 30 m entstehen durch Rundung und sind nicht fliegbar
-  const cuts = [...new Set([base, top, ...all.flatMap((c) => [c.lo, c.hi])])].filter((v) => v >= base && v <= top).sort((x, y) => x - y);
-  const out = [];
+  const cuts = [...new Set([base, top, ...spans.flatMap((c) => [c.lo, c.hi])])].filter((v) => v >= base && v <= top).sort((x, y) => x - y);
+  const parts = [];
   for (let i = 1; i < cuts.length; i++) {
     const [lo, hi] = [cuts[i - 1], cuts[i]];
-    const list = all.filter((c) => c.lo <= lo && c.hi >= hi).map((c) => c.a).sort((x, y) => x.soft - y.soft);
-    const last = out.at(-1);
-    if (last && hi - lo < 30 && hi < top) { last.hi = hi; continue; }
-    if (last && last.list.length === list.length && list.every((a) => last.list.includes(a))) { last.hi = hi; continue; }
-    out.push({ lo, hi, list, level: !list.length ? 'ok' : list[0].soft ? 'soft' : 'bad' });
+    const list = spans.filter((c) => c.lo <= lo && c.hi >= hi).map((c) => c.a).sort((x, y) => x.soft - y.soft);
+    const last = parts.at(-1);
+    if (last && ((hi - lo < 30 && hi < top) || (last.list.length === list.length && list.every((a) => last.list.includes(a))))) { last.hi = hi; continue; }
+    parts.push({ lo, hi, list, level: !list.length ? 'ok' : list[0].soft ? 'soft' : 'bad' });
   }
-  return out;
+  for (const s of parts) { s.from = label.get(s.lo); s.to = label.get(s.hi) ?? null; } // null: oberes Ende der Zeichnung
+  return { base, top, lowest, parts };
 }

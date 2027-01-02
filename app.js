@@ -116,8 +116,8 @@ async function loadAir() {
 }
 map.createPane('air').style.cssText = 'z-index:350;pointer-events:none';
 const airDraw = L.svg({ pane: 'air', padding: 0.3 });
-const AIR_COLOR = { CTR: '#c01f1f', R: '#c01f1f', CD: '#3b3fb5', Q: '#955600', TMZ: '#46555f', RMZ: '#46555f' };
-const airStyle = (a, strong) => ({ pane: 'air', renderer: airDraw, interactive: false, color: AIR_COLOR[a.kind], weight: strong ? 4 : 2, opacity: 0.9, dashArray: a.when ? '7 5' : null, fillOpacity: strong ? 0.22 : a.kind === 'CTR' || a.kind === 'R' ? 0.1 : 0.05 });
+const AIR_COLOR = { CTR: '#c01f1f', R: '#c01f1f', CD: '#3b3fb5', Q: '#955600', TMZ: '#0a66d0', RMZ: '#0a66d0' };
+const airStyle = (a, strong) => ({ pane: 'air', renderer: airDraw, interactive: false, color: AIR_COLOR[a.kind], weight: strong ? 4 : 2, opacity: 0.9, dashArray: a.when ? '7 5' : null, fillOpacity: strong ? 0.24 : Math.max(a.lo.m ?? 0, a.lo.f ?? 0) < 3500 ? 0.15 : 0.06 }); // hohe Lufträume decken ganze Länder ab
 const airMarks = new Map();
 const NO_AIR = { hits: [], gap: 0, zones: null, points: [] };
 let airHits = NO_AIR; // Ergebnis für die geplante Route
@@ -185,20 +185,20 @@ function openAir(a, at) {
 $('site').addEventListener('close', () => { airShown = null; });
 
 // Höhendiagramm: was an dieser Stelle mit dem Gleitschirm frei ist
-const LEVEL = { ok: '✓ Fliegbar', soft: '! Zeitweise gesperrt', bad: '✕ Gesperrt', none: '? Keine Daten' };
+const LEVEL = { ok: '✓ Fliegbar', soft: '! Zeitweise zu', bad: '✕ Gesperrt', none: '? Keine Daten' };
 function drawColumn() {
   const { a, at } = airShown;
   const g = ground(at);
-  const own = limits(a, g);
-  const base = g ?? 0;
-  const top = Math.ceil(Math.min(TOP_AIR, Math.max(base + 1500, Number.isFinite(own.hi) ? own.hi + 500 : 0, Number.isFinite(own.lo) ? own.lo + 800 : 0)) / 100) * 100;
   const round = (v) => num(Math.round(v));
+  const name = (v, unit = ' m') => (v.g === 0 ? 'Grund' : v.g ? `${round(v.g)}${unit} ü. Gr.` : `${round(v.m)}${unit}`);
+  const long = (v) => (v.g ? `${metres(v.g)} über Grund` : name(v));
   const known = covered(air, at);
-  const parts = column(air, at, g, top).map((s) => (s.level === 'ok' && !known ? { ...s, level: 'none' } : s));
-  const free = parts.filter((p) => p.level === 'ok').map((p) => (p.hi === top ? `ab ${round(p.lo)} m` : `${round(p.lo)} bis ${round(p.hi)} m`));
+  const { base, top, lowest, parts: bands } = column(air, at, g, a, TOP_AIR);
+  const parts = bands.map((s) => (s.level === 'ok' && !known ? { ...s, level: 'none' } : s));
+  const free = parts.filter((p) => p.level === 'ok').map((p) => (p.to ? `${p.from.g === 0 ? 'vom Grund' : long(p.from)} bis ${long(p.to)}` : `ab ${long(p.from)}`));
   $('sitebox').querySelector('.free').textContent = `${!known ? 'Hier fehlen Luftraumdaten, deshalb keine Aussage zum freien Bereich.'
-    : free.length ? `Hier ohne Freigabe fliegbar: ${free.join(' und ')}.` : 'Hier ohne Freigabe nicht fliegbar.'}${g !== null && own.hi <= g ? ` Das Gelände liegt hier über ${a.name}.` : ''}`;
-  const box = $('aircol'), W = box.clientWidth, ROW = 40, l = 50, bar = 62, t = 10, b = 30;
+    : free.length ? `Hier ohne Freigabe fliegbar: ${free.join(' und ')}.` : 'Hier ohne Freigabe nicht fliegbar.'}${g !== null && g >= lowest ? ` Das Gelände ist hier aber schon ${round(g)} m hoch.` : ''}`;
+  const box = $('aircol'), W = box.clientWidth, ROW = 40, rel = parts.some((p) => p.from.g > 0), l = rel ? 76 : 50, bar = rel ? 44 : 62, t = 10, b = 30;
   const H = Math.max(230, parts.length * ROW + t + b);
   const y = (v) => t + (1 - (v - base) / (top - base)) * (H - t - b);
   // Beschriftungen neben ihr Band, bei schmalen Bändern auseinandergerückt
@@ -206,24 +206,23 @@ function drawColumn() {
   const at2 = mid.map((v) => Math.min(H - b - ROW / 2, Math.max(t + ROW / 2, v)));
   for (let i = 1; i < at2.length; i++) at2[i] = Math.min(at2[i], at2[i - 1] - ROW);
   for (let i = at2.length - 1; i >= 0; i--) at2[i] = Math.max(at2[i], t + ROW / 2 + (at2.length - 1 - i) * ROW);
-  let s = '', text = '', lastY = Infinity;
-  const tick = (v) => { if (lastY - y(v) < 14) return; lastY = y(v); s += `<text x="${l - 6}" y="${y(v) + 4}" text-anchor="end">${round(v)}</text>`; };
-  s += `<rect x="${l}" y="${H - b}" width="${bar}" height="${b - 12}" fill="#b9b3a4"/><text x="${l + bar + 16}" y="${H - b + 15}">${g === null ? 'Geländehöhe unbekannt' : `Gelände ${round(g)} m`}</text>`;
+  let s = '', lastY = Infinity;
+  const tick = (v, text) => { if (lastY - y(v) < 14) return; lastY = y(v); s += `<text x="${l - 6}" y="${y(v) + 4}" text-anchor="end">${text}</text>`; };
+  s += `<rect x="${l}" y="${H - b}" width="${bar}" height="${b - 12}" fill="#b9b3a4"/>`;
   parts.forEach((p, i) => {
     const mine = p.list.includes(a), h = Math.max(1, y(p.lo) - y(p.hi) - 2);
     s += `<rect class="lv-${p.level}" x="${l}" y="${y(p.hi) + 1}" width="${bar}" height="${h}"/>`;
     if (mine) s += `<rect x="${l + 1.5}" y="${y(p.hi) + 2.5}" width="${bar - 3}" height="${Math.max(1, h - 3)}" fill="none" stroke="#12202e" stroke-width="3"/>`;
     s += `<path d="M${l + bar + 1} ${mid[i]}L${l + bar + 12} ${at2[i]}" stroke="#54636f" fill="none"/>`;
-    tick(p.lo);
+    tick(p.lo, name(p.from, ''));
   });
-  tick(top);
   box.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">${s}</svg>`;
   parts.forEach((p, i) => {
     const el = document.createElement('div');
     el.style.cssText = `left:${l + bar + 16}px;top:${at2[i]}px`;
     el.append(document.createElement('b'), document.createElement('span'));
     el.firstChild.textContent = LEVEL[p.level];
-    const range = `${round(p.lo)}–${round(p.hi)} m`;
+    const range = p.to?.g || (p.to && p.from.g) ? `bis ${name(p.to)}` : p.to ? `${name(p.from, p.from.m && p.to.m ? '' : ' m')}–${name(p.to)}` : `ab ${name(p.from)}`;
     el.lastChild.textContent = p.list.length ? `${p.list.includes(a) ? a.name : p.list[0].name}${p.list.length > 1 ? ` +${p.list.length - 1}` : ''}` : range;
     el.setAttribute('aria-label', `${LEVEL[p.level].slice(2)}: ${range}${p.list.length ? `, ${p.list.map((q) => q.name).join(', ')}` : ''}`);
     el.setAttribute('role', 'text');
